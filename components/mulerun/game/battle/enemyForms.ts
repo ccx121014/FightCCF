@@ -40,7 +40,8 @@ export function drawEnemyForm(ctx: CanvasRenderingContext2D, unit: BattleUnit): 
   const t = unit.animTime;
   const dir: 1 | -1 = unit.facing === 'right' ? 1 : -1;
   const alpha = unit.isAlive ? 1 : Math.max(0, 1 - unit.animTime / 0.6);
-  const flicker = unit.invincible && unit.isAlive ? (Math.floor(t * 30) % 2 === 0 ? 0.5 : 1) : 1;
+  // 受击后轻微呼吸式明暗，而不是高频闪烁
+  const flicker = unit.invincible && unit.isAlive ? 0.86 + 0.14 * Math.sin(t * 26) : 1;
 
   const acting = unit.animState === 'attack' || unit.animState === 'skill';
   const p = acting ? unit.attackProgress : 0;
@@ -83,9 +84,19 @@ export function drawEnemyForm(ctx: CanvasRenderingContext2D, unit: BattleUnit): 
   ctx.fill();
   ctx.restore();
 
+  // 蓄力压扁 → 命中拉长（squash & stretch），以脚底为支点
+  const windE = 1 - Math.pow(1 - Math.min(1, wind), 2);
+  const extE = ext > 0 ? Math.min(1.1, ext * 1.7) : 0;
+  const sx = 1 + windE * 0.09 - extE * 0.06;
+  const sy = 1 - windE * 0.08 + extE * 0.1 + (hurt ? 0.06 : 0);
+  const groundY = unit.pos.y + R * 0.95;
+  ctx.translate(unit.pos.x, groundY);
+  ctx.scale(sx, sy);
+  ctx.translate(-unit.pos.x, -groundY);
+
   // 攻击时整体向目标扑进的位移（Alan Becker 式发力）
-  const lungeX = acting ? f.dir * (ext * 14 - wind * 6) : 0;
-  const hurtX = hurt ? -f.dir * 6 : 0;
+  const lungeX = acting ? f.dir * (ext * 20 - wind * 8) : 0;
+  const hurtX = hurt ? -f.dir * 7 : 0;
   ctx.translate(lungeX + hurtX, 0);
 
   ctx.lineCap = 'round';

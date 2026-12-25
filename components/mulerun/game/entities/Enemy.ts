@@ -55,8 +55,11 @@ export class Enemy extends BattleUnit {
       // 进入攻击范围
       this.velocity = { x: 0, y: 0 };
       if (this.attackCooldown <= 0) {
-        this.setAnimation('attack', 0.4);
+        this.setAnimation('attack', 0.48, { hits: 1, windup: 0.18, interval: 0.2 });
         this.attackCooldown = 1.4 + Math.random() * 0.6;
+        // 起跳扑向目标：一段快速衰减的冲击位移，让攻击更有扑击感
+        this.knockback.x = (dx / dist) * 240;
+        this.knockback.y = (dy / dist) * 180;
         attacked = true;
       } else {
         // 冷却中：此处 animState 不可能为 attack/hurt（已在前面提前返回）

@@ -3,7 +3,7 @@ import { and, desc, eq, gt } from 'drizzle-orm'
 import { headers } from 'next/headers'
 import { auth } from '@/lib/auth'
 import { db } from '@/lib/db'
-import { pvpInvites, pvpMatches } from '@/lib/db/schema'
+import { pvpInvites, pvpMatches, user } from '@/lib/db/schema'
 
 async function getUserId() {
   const session = await auth.api.getSession({ headers: await headers() })
@@ -24,13 +24,21 @@ export async function GET() {
 export async function POST(request: Request) {
   const userId = await getUserId()
   if (!userId) return NextResponse.json({ error: '请先登录' }, { status: 401 })
-  const body = await request.json() as { intent?: 'create' | 'join'; matchId?: string; inviteCode?: string; recipientId?: string }
+  const body = await request.json().catch(() => ({})) as { intent?: 'create' | 'join'; matchId?: string; inviteCode?: string; recipientId?: string }
   if (body.intent === 'create') {
+    if (body.recipientId) {
+      if (body.recipientId === userId) return NextResponse.json({ error: '不能邀请自己' }, { status: 400 })
+      const [recipient] = await db.select({ id: user.id }).from(user).where(eq(user.id, body.recipientId)).limit(1)
+      if (!recipient) return NextResponse.json({ error: '邀请对象不存在' }, { status: 404 })
+    }
     const matchId = crypto.randomUUID()
     const inviteCode = code()
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000)
-    const [match] = await db.insert(pvpMatches).values({ id: matchId, playerOneId: userId, inviteCode }).returning()
-    const [invite] = await db.insert(pvpInvites).values({ id: crypto.randomUUID(), matchId, senderId: userId, recipientId: body.recipientId || null, inviteCode, expiresAt }).returning()
+    const { match, invite } = await db.transaction(async (tx) => {
+      const [match] = await tx.insert(pvpMatches).values({ id: matchId, playerOneId: userId, inviteCode }).returning()
+      const [invite] = await tx.insert(pvpInvites).values({ id: crypto.randomUUID(), matchId, senderId: userId, recipientId: body.recipientId || null, inviteCode, expiresAt }).returning()
+      return { match, invite }
+    })
     return NextResponse.json({ match, invite }, { status: 201 })
   }
   if (body.intent === 'join') {

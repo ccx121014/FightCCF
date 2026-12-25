@@ -42,7 +42,6 @@ export class BattleUnit {
   isAlive = true;
   invincibleTimer = 0;
   hurtFlash = 0;
-  attackWindup = 0; // 攻击前摇/命中判定标记
 
   // 位移速度（像素/秒）
   velocity: Vector2 = { x: 0, y: 0 };
@@ -52,6 +51,19 @@ export class BattleUnit {
   attackProgress = 0;
   /** 出招序号：每次发起攻击/技能自增，用于渲染层做「连招变化」（换手/勾拳/上挑） */
   attackSeq = 0;
+  /** 本次出招的节奏参数：段数 / 前摇 / 命中间隔（秒），渲染层据此对齐每段命中 */
+  attackHits = 1;
+  attackWindup = 0.12;
+  attackInterval = 0.2;
+
+  // 突进位移（瞬步 / 冲刺技能）：按缓出曲线在短时间内插值到目标点
+  private dashFrom: Vector2 = { x: 0, y: 0 };
+  private dashTo: Vector2 = { x: 0, y: 0 };
+  private dashTimer = 0;
+  private dashDuration = 0;
+  private ghostTimer = 0;
+  /** 突进残影，由渲染层绘制 */
+  ghosts: { x: number; y: number; facing: Facing; life: number; total: number }[] = [];
 
   constructor(cfg: UnitConfig, pos: Vector2) {
     this.id = cfg.id;
@@ -84,7 +96,11 @@ export class BattleUnit {
     return this.invincibleTimer > 0;
   }
 
-  setAnimation(state: AnimationState, duration = 0.35): void {
+  setAnimation(
+    state: AnimationState,
+    duration = 0.35,
+    opts?: { hits?: number; windup?: number; interval?: number }
+  ): void {
     // 死亡动画不可被打断
     if (this.animState === 'death') return;
     if (this.animState === state && state !== 'attack' && state !== 'skill') return;
@@ -96,7 +112,25 @@ export class BattleUnit {
     if (state === 'attack' || state === 'skill') {
       this.attackProgress = 0;
       this.attackSeq += 1;
+      this.attackHits = Math.max(1, Math.round(opts?.hits ?? 1));
+      this.attackInterval = Math.max(0.06, opts?.interval ?? 0.2);
+      this.attackWindup = Math.max(0.02, Math.min(opts?.windup ?? 0.12, duration - 0.05));
     }
+  }
+
+  get isDashing(): boolean {
+    return this.dashTimer > 0;
+  }
+
+  /** 开始一段突进位移：短时间缓出滑向目标点 */
+  startDash(toX: number, toY: number, duration = 0.16): void {
+    this.dashFrom = { x: this.pos.x, y: this.pos.y };
+    this.dashTo = { x: toX, y: toY };
+    this.dashDuration = Math.max(0.05, duration);
+    this.dashTimer = this.dashDuration;
+    this.knockback = { x: 0, y: 0 };
+    this.velocity = { x: 0, y: 0 };
+    this.ghostTimer = 0;
   }
 
   /**
@@ -109,7 +143,9 @@ export class BattleUnit {
     fromX: number,
     opts?: { knockback?: number; stagger?: boolean }
   ): boolean {
-    if (!this.isAlive || this.invincible) return false;
+    if (!this.isAlive) return false;
+    // 无敌帧只保护玩家；敌人需要能被多段攻击连续命中
+    if (this.invincibleTimer > 0 && this.isPlayer) return false;
     // 护盾优先吸收
     let remaining = amount;
     if (this.shield > 0) {
@@ -173,17 +209,39 @@ export class BattleUnit {
       if (this.isAlive) this.setAnimation('idle');
     }
 
-    // 击退衰减
-    this.pos.x += this.knockback.x * dt;
-    this.pos.y += this.knockback.y * dt;
-    this.knockback.x *= Math.pow(0.001, dt);
-    this.knockback.y *= Math.pow(0.001, dt);
-    if (Math.abs(this.knockback.x) < 1) this.knockback.x = 0;
-    if (Math.abs(this.knockback.y) < 1) this.knockback.y = 0;
+    // 残影衰减
+    if (this.ghosts.length > 0) {
+      for (const g of this.ghosts) g.life -= dt;
+      this.ghosts = this.ghosts.filter((g) => g.life > 0);
+    }
 
-    // 速度位移
-    this.pos.x += this.velocity.x * dt;
-    this.pos.y += this.velocity.y * dt;
+    if (this.dashTimer > 0) {
+      // 突进：缓出插值位移并留下残影
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+      const t = 1 - this.dashTimer / this.dashDuration;
+      const e = 1 - Math.pow(1 - t, 3);
+      this.pos.x = this.dashFrom.x + (this.dashTo.x - this.dashFrom.x) * e;
+      this.pos.y = this.dashFrom.y + (this.dashTo.y - this.dashFrom.y) * e;
+      this.ghostTimer -= dt;
+      if (this.ghostTimer <= 0) {
+        this.ghostTimer = 0.028;
+        this.ghosts.push({ x: this.pos.x, y: this.pos.y, facing: this.facing, life: 0.18, total: 0.18 });
+      }
+      this.knockback = { x: 0, y: 0 };
+      this.velocity = { x: 0, y: 0 };
+    } else {
+      // 击退衰减
+      this.pos.x += this.knockback.x * dt;
+      this.pos.y += this.knockback.y * dt;
+      this.knockback.x *= Math.pow(0.001, dt);
+      this.knockback.y *= Math.pow(0.001, dt);
+      if (Math.abs(this.knockback.x) < 1) this.knockback.x = 0;
+      if (Math.abs(this.knockback.y) < 1) this.knockback.y = 0;
+
+      // 速度位移
+      this.pos.x += this.velocity.x * dt;
+      this.pos.y += this.velocity.y * dt;
+    }
 
     // 边界约束
     const m = this.radius + 10;

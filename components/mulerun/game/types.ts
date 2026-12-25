@@ -23,7 +23,11 @@ export type PoseStyle =
   | 'cast' // 抬手施法（BFS / FFT / 线段树 / 迪杰斯特拉 / 字典树）
   | 'thrust' // 直线突刺（DFS）
   | 'guard' // 抱守聚合（并查集）
-  | 'stomp'; // 蓄力下砸（动态规划 / 贪心）
+  | 'stomp' // 蓄力下砸（动态规划 / 贪心）
+  | 'spin' // 旋身横扫（范围斩击类技能）
+  | 'fan' // 双手扇形释放（分裂 / 连锁类技能）
+  | 'beam' // 单手贯注光束（穿刺 / 射线类技能）
+  | 'summon'; // 举手领域召唤（全场 / 增益类终极技）
 
 export interface UnitConfig {
   id: string;

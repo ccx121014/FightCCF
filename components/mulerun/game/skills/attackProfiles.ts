@@ -112,7 +112,7 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'bubble_pass', name: '一趟冒泡', description: '横扫身前一整排敌人，将其逐个上浮击退',
-        behavior: 'aoe', pose: 'slash', effect: 'bubble',
+        behavior: 'aoe', pose: 'spin', effect: 'bubble',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.3, range: 170, aoe: true,
       },
       {
@@ -135,7 +135,7 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'quick_partition', name: '左右开弓', description: '向左右两侧各斩一刀，分割周围敌人',
-        behavior: 'split', pose: 'slash', effect: 'slash',
+        behavior: 'split', pose: 'spin', effect: 'slash',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.4, range: 175, aoe: true, hits: 3,
       },
       {
@@ -164,7 +164,7 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'binary_converge', name: '收敛一击', description: '蓄力锁定后释放贯穿箭，命中即暴击',
-        behavior: 'pierce', pose: 'shoot', effect: 'pierce',
+        behavior: 'pierce', pose: 'beam', effect: 'pierce',
         energyCost: 50, cooldown: 12, damageMultiplier: 3.0, range: 500, aoe: true,
       },
     ],
@@ -177,17 +177,17 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
     skills: [
       {
         id: 'dij_relax', name: '松弛操作', description: '射出光矢命中最近节点，并为自身恢复生命',
-        behavior: 'projectile', pose: 'cast', effect: 'chain',
+        behavior: 'projectile', pose: 'beam', effect: 'chain',
         energyCost: 18, cooldown: 3, damageMultiplier: 1.6, range: 340, aoe: false, delay: 0.1, selfHeal: 0.06,
       },
       {
         id: 'dij_shortest', name: '最短路径', description: '光路在敌人之间连锁跳跃，依次点亮三个节点',
-        behavior: 'chain', pose: 'cast', effect: 'chain',
+        behavior: 'chain', pose: 'fan', effect: 'chain',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.2, range: 260, aoe: true, hits: 3, delay: 0.12,
       },
       {
         id: 'dij_tree', name: '最短路径树', description: '向全场所有节点扩展光路，并大幅治疗自身',
-        behavior: 'aoe', pose: 'cast', effect: 'ring',
+        behavior: 'aoe', pose: 'summon', effect: 'ring',
         energyCost: 50, cooldown: 12, damageMultiplier: 2.4, range: 300, aoe: true, selfHeal: 0.12,
       },
     ],
@@ -210,7 +210,7 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'dfs_deepest', name: '一往无前', description: '向最深处发动毁灭性贯穿，路径越长伤害越高',
-        behavior: 'pierce', pose: 'thrust', effect: 'pierce',
+        behavior: 'pierce', pose: 'beam', effect: 'pierce',
         energyCost: 50, cooldown: 12, damageMultiplier: 3.4, range: 460, aoe: true,
       },
     ],
@@ -223,17 +223,17 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
     skills: [
       {
         id: 'bfs_layer', name: '第一层扩散', description: '向四周推进一圈方格波，压制近身敌人',
-        behavior: 'aoe', pose: 'cast', effect: 'grid',
+        behavior: 'aoe', pose: 'fan', effect: 'grid',
         energyCost: 18, cooldown: 3, damageMultiplier: 1.5, range: 150, aoe: true,
       },
       {
         id: 'bfs_queue', name: '队列推进', description: '连续释放三层逐渐扩大的方格冲击波',
-        behavior: 'aoe', pose: 'cast', effect: 'grid',
+        behavior: 'aoe', pose: 'spin', effect: 'grid',
         energyCost: 34, cooldown: 6, damageMultiplier: 0.9, range: 200, aoe: true, hits: 3, delay: 0.18,
       },
       {
         id: 'bfs_flood', name: '洪泛填充', description: '以自身为源点向全场层层泛洪，无人幸免',
-        behavior: 'aoe', pose: 'cast', effect: 'grid',
+        behavior: 'aoe', pose: 'summon', effect: 'grid',
         energyCost: 50, cooldown: 12, damageMultiplier: 2.8, range: 320, aoe: true,
       },
     ],
@@ -256,7 +256,7 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'dp_optimal', name: '最优解', description: '汇聚全部记忆化状态，释放无解的终极重砸',
-        behavior: 'aoe', pose: 'stomp', effect: 'burst',
+        behavior: 'aoe', pose: 'spin', effect: 'burst',
         energyCost: 50, cooldown: 12, damageMultiplier: 3.0, range: 240, aoe: true, escalatePerHpLost: 0.1,
       },
     ],
@@ -269,17 +269,17 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
     skills: [
       {
         id: 'seg_query', name: '区间查询', description: '标定一段区间，对其中敌人同时结算伤害',
-        behavior: 'aoe', pose: 'cast', effect: 'segment',
+        behavior: 'aoe', pose: 'beam', effect: 'segment',
         energyCost: 20, cooldown: 3, damageMultiplier: 1.6, range: 180, aoe: true,
       },
       {
         id: 'seg_update', name: '区间修改', description: '在前方铺开一列方块阵，连续压制',
-        behavior: 'aoe', pose: 'cast', effect: 'segment',
+        behavior: 'aoe', pose: 'fan', effect: 'segment',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.2, range: 220, aoe: true, hits: 2, delay: 0.2,
       },
       {
         id: 'seg_lazy', name: '懒标记爆发', description: '积攒的懒标记一次性下推，全区间翻倍轰击',
-        behavior: 'aoe', pose: 'cast', effect: 'segment',
+        behavior: 'aoe', pose: 'summon', effect: 'segment',
         energyCost: 50, cooldown: 12, damageMultiplier: 3.2, range: 300, aoe: true,
       },
     ],
@@ -320,12 +320,12 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'uf_compress', name: '路径压缩', description: '将连锁的敌人猛地压缩到一处并造成范围伤害',
-        behavior: 'chain', pose: 'guard', effect: 'chain',
+        behavior: 'chain', pose: 'spin', effect: 'chain',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.5, range: 240, aoe: true, hits: 3, delay: 0.1,
       },
       {
         id: 'uf_forest', name: '并查森林', description: '聚合全场为一棵树后重击，并获得厚重护盾',
-        behavior: 'buff', pose: 'guard', effect: 'ring',
+        behavior: 'buff', pose: 'summon', effect: 'ring',
         energyCost: 50, cooldown: 12, damageMultiplier: 2.4, range: 300, aoe: true, shield: 0.2,
       },
     ],
@@ -343,7 +343,7 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'greedy_grab', name: '雨露均沾', description: '横扫身前抢夺，对一排敌人高额打击',
-        behavior: 'aoe', pose: 'slash', effect: 'burst',
+        behavior: 'aoe', pose: 'spin', effect: 'burst',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.6, range: 170, aoe: true,
       },
       {
@@ -362,17 +362,17 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
     skills: [
       {
         id: 'trie_prefix', name: '公共前缀', description: '射出会分叉的字符射线，同时命中两名敌人',
-        behavior: 'split', pose: 'cast', effect: 'split',
+        behavior: 'split', pose: 'fan', effect: 'split',
         energyCost: 18, cooldown: 3, damageMultiplier: 1.4, range: 300, aoe: true, hits: 2,
       },
       {
         id: 'trie_branch', name: '分叉生长', description: '前缀树疯狂分叉，同时命中三名敌人',
-        behavior: 'split', pose: 'cast', effect: 'split',
+        behavior: 'split', pose: 'fan', effect: 'split',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.3, range: 320, aoe: true, hits: 3,
       },
       {
         id: 'trie_forest', name: '前缀森林', description: '召唤字符之林向所有敌人分裂射击',
-        behavior: 'split', pose: 'cast', effect: 'split',
+        behavior: 'split', pose: 'summon', effect: 'split',
         energyCost: 50, cooldown: 12, damageMultiplier: 1.8, range: 360, aoe: true, hits: 5,
       },
     ],
@@ -385,17 +385,17 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
     skills: [
       {
         id: 'fft_transform', name: '蝴蝶变换', description: '发射一道正弦波束，���透并共振路径上的敌人',
-        behavior: 'pierce', pose: 'cast', effect: 'wave',
+        behavior: 'pierce', pose: 'beam', effect: 'wave',
         energyCost: 20, cooldown: 3, damageMultiplier: 1.7, range: 380, aoe: true,
       },
       {
         id: 'fft_resonance', name: '频域共振', description: '在周围激起层层波纹，引发共振范围伤害',
-        behavior: 'aoe', pose: 'cast', effect: 'wave',
+        behavior: 'aoe', pose: 'spin', effect: 'wave',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.5, range: 200, aoe: true, hits: 2, delay: 0.16,
       },
       {
         id: 'fft_convolution', name: '卷积爆发', description: '两段信号卷积叠加，释放毁灭性的共振冲击',
-        behavior: 'aoe', pose: 'cast', effect: 'wave',
+        behavior: 'aoe', pose: 'summon', effect: 'wave',
         energyCost: 50, cooldown: 12, damageMultiplier: 3.1, range: 300, aoe: true,
       },
     ],
@@ -413,12 +413,12 @@ export const ATTACK_PROFILES: Record<string, AttackProfile> = {
       },
       {
         id: 'sam_suffixlink', name: '后缀链接', description: '沿后缀链在敌群间连斩，依次撕裂多个目标',
-        behavior: 'chain', pose: 'slash', effect: 'pierce',
+        behavior: 'chain', pose: 'beam', effect: 'pierce',
         energyCost: 34, cooldown: 6, damageMultiplier: 1.4, range: 260, aoe: true, hits: 4, delay: 0.09,
       },
       {
         id: 'sam_substring', name: '万子串终结', description: '构造出所有子串的终焉一击，全场毁灭斩',
-        behavior: 'aoe', pose: 'slash', effect: 'burst',
+        behavior: 'aoe', pose: 'spin', effect: 'burst',
         energyCost: 50, cooldown: 12, damageMultiplier: 3.3, range: 300, aoe: true,
       },
     ],

@@ -1,4 +1,4 @@
-import { useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { CHAPTERS, getLevelsByChapter } from '@/data/levels';
 import { useLevelStore } from '@/stores/levelStore';
 import { LevelCard } from '@/components/LevelCard';
@@ -16,8 +16,7 @@ export default function Levels() {
 
   const chapter = CHAPTERS.find((c) => c.id === Number(chapterId));
   if (!chapter) {
-    navigate('/levels');
-    return null;
+    return <Navigate to="/levels" replace />;
   }
 
   const levels = getLevelsByChapter(chapter.id);
