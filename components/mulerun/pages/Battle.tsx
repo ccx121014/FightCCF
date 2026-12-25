@@ -11,7 +11,7 @@ import { getProfile } from '@/game/skills/attackProfiles';
 import { useCharacterStore } from '@/stores/characterStore';
 import { useLevelStore } from '@/stores/levelStore';
 import { useAuthStore } from '@/stores/authStore';
-import type { BattleRating } from '@shared/types';
+import type { BattleRating, Level } from '@shared/types';
 
 interface ResultData {
   victory: boolean;
@@ -28,6 +28,24 @@ interface ResultData {
 
 export default function Battle() {
   const { levelId } = useParams();
+  const navigate = useNavigate();
+  const level = levelId ? getLevel(levelId) : undefined;
+
+  if (!level) {
+    return (
+      <div className="center-screen">
+        <div className="card" style={{ padding: 28, textAlign: 'center' }}>
+          <p style={{ marginBottom: 16 }}>关卡不存在</p>
+          <button className="btn btn-primary" onClick={() => navigate('/levels')}>返回选关</button>
+        </div>
+      </div>
+    );
+  }
+
+  return <BattleSession key={level.id} level={level} />;
+}
+
+function BattleSession({ level }: { level: Level }) {
   const navigate = useNavigate();
 
   const selectedId = useCharacterStore((s) => s.selectedId);
@@ -51,7 +69,7 @@ export default function Battle() {
   const [started, setStarted] = useState(false);
   const [battleKey, setBattleKey] = useState(0);
 
-  const level = levelId ? getLevel(levelId) : undefined;
+  const unlocked = useLevelStore((s) => s.isUnlocked(level.id));
   const playerChar = getCharacter(selectedId);
 
   // 计算出战角色等级加成
@@ -162,7 +180,7 @@ export default function Battle() {
     isMountedRef.current = true;
     resolvedRef.current = false;
 
-    if (!level || !playerChar || !canvasRef.current || !containerRef.current) {
+    if (!unlocked || !playerChar || !canvasRef.current || !containerRef.current) {
       return;
     }
 
@@ -241,7 +259,7 @@ export default function Battle() {
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [levelId, battleKey]);
+  }, [level.id, battleKey, unlocked]);
 
   const handleRetry = useCallback(() => {
     setResult(null);
@@ -253,7 +271,6 @@ export default function Battle() {
   }, []);
 
   const handleNext = useCallback(() => {
-    if (!level) return;
     const idx = LEVELS.findIndex((l) => l.id === level.id);
     const next = LEVELS[idx + 1];
     setResult(null);
@@ -261,16 +278,34 @@ export default function Battle() {
     setStarted(false);
     setCountdown(3);
     resolvedRef.current = false;
-    if (next) navigate(`/battle/${next.id}`, { replace: true });
-    else navigate('/levels', { replace: true });
+    if (next && useLevelStore.getState().isUnlocked(next.id)) {
+      navigate(`/battle/${next.id}`, { replace: true });
+    } else {
+      navigate(`/levels/${level.chapter}`, { replace: true });
+    }
   }, [level, navigate]);
 
-  if (!level || !playerChar) {
+  if (!unlocked) {
     return (
       <div className="center-screen">
         <div className="card" style={{ padding: 28, textAlign: 'center' }}>
-          <p style={{ marginBottom: 16 }}>关卡不存在</p>
-          <button className="btn btn-primary" onClick={() => navigate('/levels')}>返回选关</button>
+          <p style={{ marginBottom: 6, fontWeight: 800 }}>关卡尚未解锁</p>
+          <p style={{ marginBottom: 16, color: 'var(--text-dim)', fontSize: 13 }}>先通关上一关再回来挑战</p>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+            <button className="btn btn-primary" onClick={() => navigate(`/levels/${level.chapter}`)}>查看本章关卡</button>
+            <button className="btn btn-ghost" onClick={() => navigate('/levels')}>返回选关</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!playerChar) {
+    return (
+      <div className="center-screen">
+        <div className="card" style={{ padding: 28, textAlign: 'center' }}>
+          <p style={{ marginBottom: 16 }}>尚未选择出战角色</p>
+          <button className="btn btn-primary" onClick={() => navigate('/characters')}>选择角色</button>
         </div>
       </div>
     );
@@ -285,7 +320,7 @@ export default function Battle() {
 
       {/* 退出按钮 */}
       <button
-        onClick={() => navigate('/levels')}
+        onClick={() => navigate(`/levels/${level.chapter}`)}
         style={{ position: 'absolute', top: 12, left: 12, zIndex: 60, padding: '6px 12px', borderRadius: 999, background: 'rgba(0,0,0,0.5)', border: '1px solid var(--border)', color: '#fff', fontSize: 13, fontWeight: 700 }}
       >
         ‹ 退出
@@ -338,7 +373,7 @@ export default function Battle() {
           scoreBreakdown={result.scoreBreakdown}
           onRetry={handleRetry}
           onNext={result.victory ? handleNext : undefined}
-          onExit={() => navigate('/levels')}
+          onExit={() => navigate(`/levels/${level.chapter}`, { replace: true })}
         />
       )}
     </div>
