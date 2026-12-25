@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import { headers } from 'next/headers'
 import { auth } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -36,7 +36,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const userId = await currentUser()
   if (!userId) return NextResponse.json({ error: '请先登录' }, { status: 401 })
-  const body = await request.json() as { intent?: string; matchId?: string; action?: string; clientTime?: number; attackerX?: number; targetX?: number }
+  const body = await request.json().catch(() => ({})) as { intent?: string; matchId?: string; action?: string; clientTime?: number; attackerX?: number; targetX?: number }
   const receivedAt = Date.now()
   if (body.intent === 'create') {
     const [match] = await db.insert(pvpMatches).values({ id: crypto.randomUUID(), playerOneId: userId }).returning()
@@ -46,27 +46,58 @@ export async function POST(request: Request) {
   if (!body.matchId) return NextResponse.json({ error: '缺少房间 ID' }, { status: 400 })
   const [match] = await db.select().from(pvpMatches).where(eq(pvpMatches.id, body.matchId)).limit(1)
   if (!match) return NextResponse.json({ error: '对局不存在' }, { status: 404 })
+
   if (body.intent === 'join') {
     if (match.playerOneId === userId) return NextResponse.json({ error: '不能加入自己创建的房间' }, { status: 409 })
-    if (match.status !== 'waiting') return NextResponse.json({ error: '房间不可加入' }, { status: 409 })
-    if (match.playerTwoId && match.playerTwoId !== userId) return NextResponse.json({ error: '房间已满' }, { status: 409 })
-    const [updated] = await db.update(pvpMatches).set({ playerTwoId: userId, status: 'ready', updatedAt: new Date() }).where(eq(pvpMatches.id, match.id)).returning()
+    const [updated] = await db.update(pvpMatches)
+      .set({ playerTwoId: userId, status: 'ready', updatedAt: new Date() })
+      .where(and(eq(pvpMatches.id, match.id), eq(pvpMatches.status, 'waiting'), isNull(pvpMatches.playerTwoId)))
+      .returning()
+    if (!updated) return NextResponse.json({ error: '房间已满或已开始' }, { status: 409 })
     return NextResponse.json({ match: updated })
   }
+
   if (match.playerOneId !== userId && match.playerTwoId !== userId) return NextResponse.json({ error: '无权操作' }, { status: 403 })
   if (match.status === 'finished') return NextResponse.json({ error: '对局已结束' }, { status: 409 })
-  if (body.action === 'ready' && match.playerTwoId && match.status === 'ready') return NextResponse.json({ match, serverTime: Date.now() })
   if (!body.action || !actions.has(body.action)) return NextResponse.json({ error: '无效操作' }, { status: 400 })
-  const [lastUser] = await db.select({ createdAt: pvpActions.createdAt }).from(pvpActions).where(and(eq(pvpActions.matchId, match.id), eq(pvpActions.userId, userId))).orderBy(desc(pvpActions.seq)).limit(1)
-  const [lastGlobal] = await db.select({ seq: pvpActions.seq }).from(pvpActions).where(eq(pvpActions.matchId, match.id)).orderBy(desc(pvpActions.seq)).limit(1)
+
+  if (body.action === 'ready') {
+    if (!match.playerTwoId) return NextResponse.json({ error: '等待对手加入房间' }, { status: 409 })
+    const [updated] = await db.update(pvpMatches).set({ status: 'active', updatedAt: new Date() }).where(and(eq(pvpMatches.id, match.id), eq(pvpMatches.status, 'ready'))).returning()
+    return NextResponse.json({ match: updated ?? match, serverTime: Date.now() })
+  }
+
   const rule = ATTACK_RULES[body.action]
+  if (rule && (!match.playerTwoId || match.status === 'waiting')) return NextResponse.json({ error: '等待对手加入后才能攻击' }, { status: 409 })
   if (rule && typeof body.attackerX === 'number' && typeof body.targetX === 'number' && Math.abs(body.attackerX - body.targetX) > rule.reach) return NextResponse.json({ error: '目标不在攻击判定盒内' }, { status: 409 })
-  if (rule && lastUser?.createdAt && Date.now() - lastUser.createdAt.getTime() < rule.cooldown) return NextResponse.json({ error: '攻击仍在动作冷却中' }, { status: 429 })
-  const seq = (lastGlobal?.seq ?? 0) + 1
-  await db.insert(pvpActions).values({ id: crypto.randomUUID(), matchId: match.id, userId, action: body.action, seq })
-  const playerOne = match.playerOneId === userId
-  const damage = damageFor(body.action)
-  const nextHp = Math.max(0, (playerOne ? match.playerTwoHp : match.playerOneHp) - damage)
-  const [updated] = await db.update(pvpMatches).set(playerOne ? { playerTwoHp: nextHp, status: nextHp === 0 ? 'finished' : 'active', updatedAt: new Date() } : { playerOneHp: nextHp, status: nextHp === 0 ? 'finished' : 'active', updatedAt: new Date() }).where(eq(pvpMatches.id, match.id)).returning()
-  return NextResponse.json({ match: updated, damage, winnerId: nextHp === 0 ? userId : null, serverTime: Date.now() })
+
+  const action = body.action
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(pvpMatches).where(eq(pvpMatches.id, match.id)).limit(1).for('update')
+      if (!locked) return { status: 404 as const, error: '对局不存在' }
+      if (locked.status === 'finished') return { status: 409 as const, error: '对局已结束' }
+      if (rule) {
+        const [lastUser] = await tx.select({ createdAt: pvpActions.createdAt }).from(pvpActions)
+          .where(and(eq(pvpActions.matchId, locked.id), eq(pvpActions.userId, userId)))
+          .orderBy(desc(pvpActions.seq)).limit(1)
+        if (lastUser?.createdAt && Date.now() - lastUser.createdAt.getTime() < rule.cooldown) return { status: 429 as const, error: '攻击仍在动作冷却中' }
+      }
+      const [lastGlobal] = await tx.select({ seq: pvpActions.seq }).from(pvpActions).where(eq(pvpActions.matchId, locked.id)).orderBy(desc(pvpActions.seq)).limit(1)
+      const seq = (lastGlobal?.seq ?? 0) + 1
+      await tx.insert(pvpActions).values({ id: crypto.randomUUID(), matchId: locked.id, userId, action, seq })
+      const isPlayerOne = locked.playerOneId === userId
+      const nextHp = Math.max(0, (isPlayerOne ? locked.playerTwoHp : locked.playerOneHp) - damageFor(action))
+      const patch = isPlayerOne
+        ? { playerTwoHp: nextHp, status: nextHp === 0 ? 'finished' : 'active', updatedAt: new Date() }
+        : { playerOneHp: nextHp, status: nextHp === 0 ? 'finished' : 'active', updatedAt: new Date() }
+      const [updated] = await tx.update(pvpMatches).set(patch).where(eq(pvpMatches.id, locked.id)).returning()
+      return { match: updated, damage: damageFor(action), winnerId: nextHp === 0 ? userId : null, serverTime: Date.now() }
+    })
+    if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status })
+    return NextResponse.json(result)
+  } catch (error) {
+    console.error('[pvp/matches] action failed', error)
+    return NextResponse.json({ error: '操作暂时无法完成，请重试' }, { status: 500 })
+  }
 }

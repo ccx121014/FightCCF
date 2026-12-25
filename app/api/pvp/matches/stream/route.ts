@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, gt } from 'drizzle-orm'
 import { headers } from 'next/headers'
 import { auth } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -26,8 +26,7 @@ export async function GET(request: Request) {
         if (closed) return
         try {
           const [current] = await db.select().from(pvpMatches).where(eq(pvpMatches.id, matchId)).limit(1)
-          const actions = await db.select().from(pvpActions).where(eq(pvpActions.matchId, matchId)).orderBy(asc(pvpActions.seq))
-          const fresh = actions.filter((action) => action.seq > lastSeq)
+          const fresh = await db.select().from(pvpActions).where(and(eq(pvpActions.matchId, matchId), gt(pvpActions.seq, lastSeq))).orderBy(asc(pvpActions.seq))
           if (fresh.length) { lastSeq = fresh[fresh.length - 1].seq; send('actions', fresh) }
           send('snapshot', { match: current, serverTime: Date.now() })
           if (current?.status === 'finished') send('finished', { match: current })
