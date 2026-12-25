@@ -40,7 +40,7 @@ interface StrikeKey {
   lead: 'front' | 'back';
 }
 
-const REST_ARMS: ArmPose = { fA1: 0.42, fA2: 0.62, bA1: -0.28, bA2: 0.66 };
+const REST_ARMS: ArmPose = { fA1: 0.3, fA2: 0.25, bA1: -0.3, bA2: 0.2 };
 
 const STRIKE_POSES: Record<PoseStyle, { chamber: ArmPose; strike: ArmPose; lead: 'front' | 'back'; body: BodyPose }> = {
   // 直拳：后手收于胸前、前手打出
@@ -295,12 +295,12 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
     back = 0.2 + s * 0.3;
     liftF = Math.max(0, Math.cos(ph)) * R * 0.16;
     liftB = Math.max(0, -Math.cos(ph)) * R * 0.16;
-    // 双臂与同侧腿反相摆动，肘部保持微屈
+    // 双臂与同侧腿反相摆动，前后摆幅对称
     arms = {
-      fA1: REST_ARMS.fA1 - s * 0.5,
-      fA2: REST_ARMS.fA2 + 0.22 + Math.max(0, s) * 0.35,
-      bA1: REST_ARMS.bA1 + s * 0.5,
-      bA2: REST_ARMS.bA2 + 0.22 + Math.max(0, -s) * 0.35,
+      fA1: 0.06 - s * 0.55,
+      fA2: 0.16,
+      bA1: 0.06 + s * 0.55,
+      bA2: 0.16,
     };
     crouch = 0.1 + Math.abs(s) * 0.05;
     lean = dir * 0.12;
@@ -440,8 +440,6 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   const headCy = neckY - headR * 0.92;
   const upperArm = R * 0.42;
   const foreArm = R * 0.46;
-  const thigh = R * 0.52;
-  const shin = R * 0.56;
 
   // 受击瞬间泛白
   const flashK = clamp01(unit.hurtFlash / 0.25) * 0.7;
@@ -469,27 +467,11 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 两段腿 IK：膝盖永远朝前弯，脚掌踩在地面上
-  const solveKnee = (hx: number, hy: number, fx: number, fy: number) => {
-    const dx = (fx - hx) * dir;
-    const dy = fy - hy;
-    const d = Math.min(Math.max(Math.hypot(dx, dy), Math.abs(thigh - shin) + 0.5), thigh + shin - 0.5);
-    const base = Math.atan2(dy, dx);
-    const cosA = Math.max(-1, Math.min(1, (thigh * thigh + d * d - shin * shin) / (2 * thigh * d)));
-    const a1 = base - Math.acos(cosA);
-    return { kx: hx + Math.cos(a1) * thigh * dir, ky: hy + Math.sin(a1) * thigh };
-  };
+  // 单段腿：从髋部直落到脚点，保持简洁的火柴人线条
   const drawLeg = (hx: number, hy: number, fx: number, fy: number) => {
-    const { kx, ky } = solveKnee(hx, hy, fx, fy);
     ctx.beginPath();
     ctx.moveTo(hx, hy);
-    ctx.lineTo(kx, ky);
     ctx.lineTo(fx, fy);
-    ctx.stroke();
-    // 脚掌
-    ctx.beginPath();
-    ctx.moveTo(fx, fy);
-    ctx.lineTo(fx + dir * R * 0.2, fy);
     ctx.stroke();
   };
 
@@ -513,15 +495,10 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   // 前腿
   drawLeg(cx + dir * R * 0.05, hipY, frontFootX, frontFootY);
 
-  // 肩线
-  const shF = { x: cx + dir * R * 0.1, y: shoulderY + R * 0.02 };
-  const shB = { x: cx - dir * R * 0.12, y: shoulderY + R * 0.02 };
-  ctx.beginPath();
-  ctx.moveTo(shB.x, shB.y);
-  ctx.lineTo(shF.x, shF.y);
-  ctx.stroke();
+  // 肩部：双臂从躯干顶端的同一点伸出
+  const shoulder = { x: cx, y: shoulderY + R * 0.02 };
 
-  // 手臂正向运动学
+  // 手臂：姿势角度仍按两段关节计算手的位置，渲染时简化为肩到手的一段直线
   const armChain = (sx: number, sy: number, a1: number, a2: number) => {
     const jx = sx + Math.sin(a1) * upperArm * dir;
     const jy = sy + Math.cos(a1) * upperArm;
@@ -533,18 +510,14 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
       ang: a1 + a2,
     };
   };
-  const strokeArm = (sx: number, sy: number, a1: number, a2: number) => {
+  const strokeArm = (sx: number, sy: number, a1: number, a2: number): Hand => {
     const c = armChain(sx, sy, a1, a2);
+    const ang = Math.atan2((c.x - sx) * dir, c.y - sy);
     ctx.beginPath();
     ctx.moveTo(sx, sy);
-    ctx.lineTo(c.jx, c.jy);
     ctx.lineTo(c.x, c.y);
     ctx.stroke();
-    // 拳
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, R * 0.15, 0, Math.PI * 2);
-    ctx.fill();
-    return c;
+    return { x: c.x, y: c.y, ang };
   };
 
   // ---- 挥击拖影：命中阶段沿出手轨迹留下渐隐弧线 ----
@@ -558,10 +531,9 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
     pose === 'beam';
   if (acting && meleePose && extK > 0.55) {
     const leadFront = currentKey.lead === 'front';
-    const sh = leadFront ? shF : shB;
     const handAt = (m: number) => {
       const a = mixArms(currentKey.chamber, currentKey.strike, m);
-      return armChain(sh.x, sh.y, leadFront ? a.fA1 : a.bA1, leadFront ? a.fA2 : a.bA2);
+      return armChain(shoulder.x, shoulder.y, leadFront ? a.fA1 : a.bA1, leadFront ? a.fA2 : a.bA2);
     };
     ctx.save();
     ctx.shadowBlur = 0;
@@ -578,13 +550,16 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
     ctx.restore();
   }
 
-  // 后臂
+  // 后臂（略淡、略细，拉开前后层次）
   ctx.save();
   ctx.globalAlpha = alpha * 0.9;
-  const backHand = strokeArm(shB.x, shB.y, arms.bA1, arms.bA2);
+  ctx.lineWidth = R * 0.165;
+  const backHand = strokeArm(shoulder.x, shoulder.y, arms.bA1, arms.bA2);
   ctx.restore();
   // 前臂
-  const frontHand = strokeArm(shF.x, shF.y, arms.fA1, arms.fA2);
+  ctx.lineWidth = R * 0.175;
+  const frontHand = strokeArm(shoulder.x, shoulder.y, arms.fA1, arms.fA2);
+  ctx.lineWidth = R * 0.19;
 
   // 武器 / 招式痕迹
   drawPoseWeapon(ctx, weapon, pose, currentKey, frontHand, backHand, dir, R, bodyColor, alpha, extK, acting);
