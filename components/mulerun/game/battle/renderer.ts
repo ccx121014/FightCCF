@@ -1,6 +1,153 @@
 import { ELEMENTS } from '@shared/constants';
 import type { BattleUnit } from '../entities/BattleUnit';
-import type { DamageNumber, HitEffect } from '../types';
+import type { DamageNumber, HitEffect, PoseStyle } from '../types';
+
+// ---- 缓动与插值工具 ----
+const clamp01 = (u: number) => Math.max(0, Math.min(1, u));
+const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
+const easeOutCubic = (u: number) => 1 - Math.pow(1 - u, 3);
+const easeInCubic = (u: number) => u * u * u;
+const easeInOutCubic = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+
+function mixHex(a: string, b: string, u: number): string {
+  const parse = (hex: string): [number, number, number] => {
+    let h = hex.replace('#', '');
+    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+    const n = parseInt(h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const [r1, g1, b1] = parse(a);
+  const [r2, g2, b2] = parse(b);
+  return `rgb(${Math.round(lerp(r1, r2, u))},${Math.round(lerp(g1, g2, u))},${Math.round(lerp(b1, b2, u))})`;
+}
+
+// ---- 姿态关键帧：手臂角（0 = 竖直向下，正值朝面向方向）+ 下盘站姿 ----
+interface ArmPose {
+  fA1: number; // 前臂上臂角
+  fA2: number; // 前臂肘部相对弯角
+  bA1: number;
+  bA2: number;
+}
+interface BodyPose {
+  crouch: number; // 0..1 重心下沉
+  step: number; // 前脚前伸（R 倍数）
+  back: number; // 后脚后撤（R 倍数）
+  lean: number; // 命中时的前倾
+}
+interface StrikeKey {
+  chamber: ArmPose;
+  strike: ArmPose;
+  lead: 'front' | 'back';
+}
+
+const REST_ARMS: ArmPose = { fA1: 0.42, fA2: 0.62, bA1: -0.28, bA2: 0.66 };
+
+const STRIKE_POSES: Record<PoseStyle, { chamber: ArmPose; strike: ArmPose; lead: 'front' | 'back'; body: BodyPose }> = {
+  // 直拳：后手收于胸前、前手打出
+  punch: {
+    chamber: { fA1: -0.45, fA2: 1.75, bA1: 0.85, bA2: 1.25 },
+    strike: { fA1: 1.52, fA2: 0.04, bA1: -0.7, bA2: 1.45 },
+    lead: 'front',
+    body: { crouch: 0.1, step: 0.5, back: 0.44, lean: 0.16 },
+  },
+  // 斜劈：举剑过头、劈向身前下方
+  slash: {
+    chamber: { fA1: -2.15, fA2: 0.9, bA1: 0.5, bA2: 1.15 },
+    strike: { fA1: 1.15, fA2: 0.12, bA1: -0.75, bA2: 1.35 },
+    lead: 'front',
+    body: { crouch: 0.12, step: 0.46, back: 0.42, lean: 0.2 },
+  },
+  // 直线突刺：枪收腰侧、弓步刺出
+  thrust: {
+    chamber: { fA1: -0.3, fA2: 1.4, bA1: 0.95, bA2: 0.85 },
+    strike: { fA1: 1.5, fA2: 0.03, bA1: 1.38, bA2: 0.1 },
+    lead: 'front',
+    body: { crouch: 0.16, step: 0.64, back: 0.5, lean: 0.22 },
+  },
+  // 拉弓：前手举弓、后手拉弦后撒放
+  shoot: {
+    chamber: { fA1: 1.45, fA2: 0.06, bA1: -0.35, bA2: 1.9 },
+    strike: { fA1: 1.46, fA2: 0.02, bA1: -0.95, bA2: 1.45 },
+    lead: 'front',
+    body: { crouch: 0.06, step: 0.36, back: 0.4, lean: -0.04 },
+  },
+  // 施法：双手聚气于胸前、随后推出
+  cast: {
+    chamber: { fA1: 0.6, fA2: 1.4, bA1: 0.5, bA2: 1.45 },
+    strike: { fA1: 1.36, fA2: 0.22, bA1: 1.22, bA2: 0.34 },
+    lead: 'front',
+    body: { crouch: 0.05, step: 0.32, back: 0.36, lean: 0.12 },
+  },
+  // 抱守：沉腰、双臂架盾于身前
+  guard: {
+    chamber: { fA1: 0.98, fA2: 1.22, bA1: 0.78, bA2: 1.3 },
+    strike: { fA1: 0.66, fA2: 1.46, bA1: 0.56, bA2: 1.42 },
+    lead: 'front',
+    body: { crouch: 0.24, step: 0.38, back: 0.44, lean: 0.1 },
+  },
+  // 蓄力下砸：双臂过顶、砸落地面
+  stomp: {
+    chamber: { fA1: -2.55, fA2: 0.45, bA1: -2.4, bA2: 0.5 },
+    strike: { fA1: 1.32, fA2: 0.16, bA1: 1.16, bA2: 0.22 },
+    lead: 'front',
+    body: { crouch: 0.14, step: 0.5, back: 0.46, lean: 0.24 },
+  },
+};
+
+function mixArms(a: ArmPose, b: ArmPose, u: number): ArmPose {
+  return {
+    fA1: lerp(a.fA1, b.fA1, u),
+    fA2: lerp(a.fA2, b.fA2, u),
+    bA1: lerp(a.bA1, b.bA1, u),
+    bA2: lerp(a.bA2, b.bA2, u),
+  };
+}
+
+// 同一种姿态下的连招变体：直拳 → 交叉后手拳 → 上勾拳，或斜劈 → 反手撩斩 → 低位上挑
+function strikeKey(pose: PoseStyle, seed: number): StrikeKey {
+  const base = STRIKE_POSES[pose];
+  const v = ((seed % 3) + 3) % 3;
+  if (pose === 'punch') {
+    if (v === 1) {
+      return {
+        chamber: { fA1: 0.9, fA2: 1.25, bA1: -0.5, bA2: 1.8 },
+        strike: { fA1: -0.8, fA2: 1.4, bA1: 1.42, bA2: 0.1 },
+        lead: 'back',
+      };
+    }
+    if (v === 2) {
+      return {
+        chamber: { fA1: 0.75, fA2: 1.9, bA1: 0.55, bA2: 1.3 },
+        strike: { fA1: 2.45, fA2: 0.32, bA1: -0.55, bA2: 1.4 },
+        lead: 'front',
+      };
+    }
+  }
+  if (pose === 'slash') {
+    if (v === 1) {
+      return {
+        chamber: { fA1: -0.95, fA2: 1.45, bA1: 0.6, bA2: 1.2 },
+        strike: { fA1: 1.78, fA2: 0.22, bA1: -0.7, bA2: 1.4 },
+        lead: 'front',
+      };
+    }
+    if (v === 2) {
+      return {
+        chamber: { fA1: -1.45, fA2: 0.55, bA1: 0.55, bA2: 1.2 },
+        strike: { fA1: 2.0, fA2: 0.45, bA1: -0.9, bA2: 1.2 },
+        lead: 'front',
+      };
+    }
+  }
+  if (pose === 'thrust' && v === 1) {
+    return {
+      chamber: { fA1: -0.5, fA2: 1.5, bA1: 0.9, bA2: 1.0 },
+      strike: { fA1: 1.56, fA2: 0.0, bA1: 1.3, bA2: 0.16 },
+      lead: 'front',
+    };
+  }
+  return { chamber: base.chamber, strike: base.strike, lead: base.lead };
+}
 
 // ---- 战场背景：深色 + 网格 + 地平线 ----
 export function drawBattlefield(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -52,223 +199,280 @@ export function drawBattlefield(ctx: CanvasRenderingContext2D, w: number, h: num
 
 // ---- 火柴人角色（Alan Becker 风格）----
 export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit): void {
-  const { pos, radius } = unit;
+  const { pos, radius: R } = unit;
   const t = unit.animTime;
   const color = unit.color;
   const elementGlow = ELEMENTS[unit.element].glow;
-
-  // 死亡渐隐
-  const alpha = unit.isAlive ? 1 : Math.max(0, 1 - unit.animTime / 0.6);
-  // 无敌闪烁
-  const flicker = unit.invincible && unit.isAlive ? (Math.floor(t * 30) % 2 === 0 ? 0.45 : 1) : 1;
-
-  ctx.save();
-  ctx.globalAlpha = alpha * flicker;
-
   const dir = unit.facing === 'right' ? 1 : -1;
+  const acting = unit.animState === 'attack' || unit.animState === 'skill';
+  const isSkill = unit.animState === 'skill';
+  const pose = unit.currentPose;
+
+  const alpha = unit.isAlive ? 1 : Math.max(0, 1 - unit.animTime / 0.6);
 
   // 地面阴影
   ctx.save();
-  ctx.globalAlpha = alpha * 0.3;
+  ctx.globalAlpha = alpha * 0.32;
   ctx.fillStyle = '#000';
   ctx.beginPath();
-  ctx.ellipse(pos.x, pos.y + radius + 6, radius * 0.9, radius * 0.28, 0, 0, Math.PI * 2);
+  ctx.ellipse(pos.x, pos.y + R + 4, R * 0.95, R * 0.28, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
   // ---- 姿态解析 ----
-  const acting = unit.animState === 'attack' || unit.animState === 'skill';
-  const isSkill = unit.animState === 'skill';
-  const p = acting ? unit.attackProgress : 0;
-  // 前摇拉起 wind: 0->1，命中伸展 ext: 0(前摇结束)->1
-  const wind = acting ? Math.min(1, p / 0.4) : 0;
-  const ext = acting ? (p < 0.4 ? 0 : (p - 0.4) / 0.6) : 0;
-  const pose = unit.currentPose;
-  const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
-
-  // ---- 出招手感曲线（Alan Becker 式：蓄力 → 爆发过冲 → 跟随衰减）----
-  const easeOutCubic = (u: number) => 1 - Math.pow(1 - u, 3);
-  const easeInOutCubic = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
-  // 前摇：快速蓄满并保持（anticipation）
-  const windE = acting ? easeOutCubic(wind) : 0;
-  // 命中：迅速冲到 1.12 过冲，再回落到 0.85 停手 —— 这就是「衰」（follow-through）
-  const strikeVal = (u: number): number => {
-    if (u <= 0) return 0;
-    if (u <= 0.45) return 1.12 * easeOutCubic(u / 0.45);
-    return 1.12 + (0.85 - 1.12) * easeInOutCubic((u - 0.45) / 0.55);
-  };
-  const extSnap = acting ? strikeVal(ext) : 0;
-
-  // 全身姿态修饰：躯干倾斜 / 蹲伏 / 呼吸
-  let bob = 0;
+  let arms: ArmPose = REST_ARMS;
+  let extK = 0; // 命中伸展（含过冲，最高 1.12）
+  let chamberK = 0; // 蓄力架招
+  let currentKey: StrikeKey = strikeKey(pose, unit.attackSeq);
+  let lungeK = 0; // 前冲强度（正值前扑、负值收步）
+  let step = 0.24;
+  let back = 0.3;
+  let crouch = 0.06;
   let lean = 0;
+  let bob = 0;
+  let liftF = 0;
+  let liftB = 0;
+  let hurtK = 0;
   let squashX = 1;
   let squashY = 1;
+
   if (unit.animState === 'idle') {
-    bob = Math.sin(t * 3) * 2;
-    squashY = 1 + Math.sin(t * 3) * 0.02;
+    bob = Math.sin(t * 2.2) * R * 0.025;
+    const sway = Math.sin(t * 1.6) * 0.05;
+    arms = {
+      fA1: REST_ARMS.fA1 + sway,
+      fA2: REST_ARMS.fA2 + Math.sin(t * 1.6 + 0.8) * 0.06,
+      bA1: REST_ARMS.bA1 + sway,
+      bA2: REST_ARMS.bA2 - Math.sin(t * 1.6 + 0.8) * 0.06,
+    };
+    crouch = 0.06 + Math.sin(t * 2.2) * 0.02;
+    squashY = 1 + Math.sin(t * 2.2) * 0.012;
   } else if (unit.animState === 'walk') {
-    bob = Math.abs(Math.sin(t * 12)) * -4;
-    lean = dir * 0.1;
+    const ph = t * 11;
+    const s = Math.sin(ph);
+    bob = -Math.abs(s) * R * 0.05;
+    // 双脚交替迈步：一只前伸落地、另一只后蹬抬起
+    step = 0.2 + s * 0.3;
+    back = 0.2 + s * 0.3;
+    liftF = Math.max(0, Math.cos(ph)) * R * 0.16;
+    liftB = Math.max(0, -Math.cos(ph)) * R * 0.16;
+    // 双臂与同侧腿反相摆动，肘部保持微屈
+    arms = {
+      fA1: REST_ARMS.fA1 - s * 0.5,
+      fA2: REST_ARMS.fA2 + 0.22 + Math.max(0, s) * 0.35,
+      bA1: REST_ARMS.bA1 + s * 0.5,
+      bA2: REST_ARMS.bA2 + 0.22 + Math.max(0, -s) * 0.35,
+    };
+    crouch = 0.1 + Math.abs(s) * 0.05;
+    lean = dir * 0.12;
   } else if (unit.animState === 'hurt') {
-    lean = -dir * 0.22;
-    squashX = 0.94;
-    squashY = 1.06;
+    const ht = clamp01(t / Math.max(0.05, unit.animDuration));
+    hurtK = Math.sin(ht * Math.PI);
+    lean = -dir * 0.28 * hurtK;
+    arms = mixArms(REST_ARMS, { fA1: 1.0, fA2: 0.85, bA1: -0.8, bA2: 0.9 }, hurtK);
+    step = 0.24 + 0.08 * hurtK;
+    back = 0.3 + 0.08 * hurtK;
+    crouch = 0.06 + 0.1 * hurtK;
   } else if (unit.animState === 'death') {
-    lean = dir * (0.1 + unit.animTime * 2.2);
+    step = 0.26;
+    back = 0.3;
+    crouch = 0.05;
+    arms = { fA1: 0.85, fA2: 0.5, bA1: -0.7, bA2: 0.6 };
   } else if (acting) {
-    // 前摇后仰蓄力，命中时前倾过冲再回稳
-    lean = dir * lerp(-0.16 * windE, 0.26, extSnap);
-    if (pose === 'stomp') lean = dir * lerp(-0.22 * windE, 0.32, extSnap);
-    // 蓄力瞬间轻微下蹲，命中瞬间弹起（squash & stretch）
-    squashY = 1 - windE * 0.06 + Math.max(0, extSnap - 0.6) * 0.05;
-    squashX = 1 + windE * 0.05;
+    // 每段命中：前摇架招 → 命中瞬间伸展过冲 → 跟随回落 → 收回为下一段蓄力
+    const hits = Math.max(1, unit.attackHits);
+    const windup = Math.max(0.02, unit.attackWindup);
+    const interval = Math.max(0.06, unit.attackInterval);
+    const STRIKE = Math.min(0.06, interval * 0.35);
+    const FOLLOW = Math.min(0.1, interval * 0.35);
+    const key0 = strikeKey(pose, unit.attackSeq);
+    currentKey = key0;
+
+    if (t < windup - STRIKE) {
+      const m = easeOutCubic(clamp01(t / Math.max(0.02, windup - STRIKE)));
+      arms = mixArms(REST_ARMS, key0.chamber, m);
+      chamberK = m;
+    } else if (t < windup) {
+      const u = clamp01((t - (windup - STRIKE)) / STRIKE);
+      const m = easeOutCubic(u) * 1.12;
+      arms = mixArms(key0.chamber, key0.strike, m);
+      extK = m;
+      chamberK = 1 - u;
+    } else {
+      const hi = Math.min(hits - 1, Math.floor((t - windup) / interval));
+      const key = strikeKey(pose, unit.attackSeq + hi);
+      currentKey = key;
+      const ti = windup + hi * interval;
+      const lt = t - ti;
+      if (lt <= FOLLOW) {
+        const e = easeInOutCubic(clamp01(lt / FOLLOW));
+        const m = 1.12 + (0.84 - 1.12) * e;
+        arms = mixArms(key.chamber, key.strike, m);
+        extK = m;
+      } else if (hi < hits - 1) {
+        const recoil = Math.max(0.02, interval - FOLLOW - STRIKE);
+        const u = clamp01((lt - FOLLOW) / recoil);
+        const nextKey = strikeKey(pose, unit.attackSeq + hi + 1);
+        const from = mixArms(key.chamber, key.strike, 0.84);
+        arms = mixArms(from, nextKey.chamber, easeInOutCubic(u));
+        extK = 0.84 * (1 - u);
+        chamberK = u;
+      } else {
+        const restT = Math.max(0.05, unit.animDuration - (ti + FOLLOW));
+        const u = easeInOutCubic(clamp01((lt - FOLLOW) / restT));
+        const from = mixArms(key.chamber, key.strike, 0.84);
+        arms = mixArms(from, REST_ARMS, u);
+        extK = 0.84 * (1 - u);
+      }
+    }
+
+    const body = STRIKE_POSES[pose].body;
+    const k = Math.max(chamberK, clamp01(extK));
+    step = lerp(0.24, body.step, k) - chamberK * 0.09;
+    back = lerp(0.3, body.back, k) + chamberK * 0.04;
+    crouch = lerp(0.06, body.crouch, k) + chamberK * 0.1;
+    lean = dir * (body.lean * extK - 0.16 * chamberK);
+    squashY = 1 - chamberK * 0.05 + Math.max(0, extK - 0.6) * 0.05;
+    squashX = 1 + chamberK * 0.04 - Math.max(0, extK - 0.7) * 0.03;
+    lungeK = extK * 1.0 - chamberK * 0.5;
   }
 
-  // 步进冲刺：前摇收步、命中蹬地前扑、跟随回收（Alan Becker 发力感）
-  const lunge = acting ? dir * (extSnap * 16 - windE * 7) : 0;
+  // ---- 骨架几何 ----
+  const lunge = acting ? dir * lungeK * R * 0.58 : 0;
   const cx = pos.x + lunge;
-  const cy = pos.y + bob;
+  const groundY = pos.y + R;
+  const hipY = groundY - R * 0.95 - crouch * R * 0.32 + bob;
+  const torsoLen = R * 0.8;
+  const shoulderY = hipY - torsoLen;
+  const neckY = shoulderY - R * 0.06;
+  const headR = R * 0.38;
+  const headCx = cx + dir * R * 0.1;
+  const headCy = neckY - headR * 0.92;
+  const upperArm = R * 0.42;
+  const foreArm = R * 0.46;
+  const thigh = R * 0.52;
+  const shin = R * 0.56;
 
-  // 骨架关键点
-  const headR = radius * 0.4;
-  const neckY = cy - radius * 0.6;
-  const shoulderY = neckY + radius * 0.14;
-  const hipY = cy + radius * 0.5;
-  const headCy = neckY - headR * 0.95;
+  // 受击瞬间泛白
+  const flashK = clamp01(unit.hurtFlash / 0.25) * 0.7;
+  const bodyColor = flashK > 0 ? mixHex(color, '#ffffff', flashK) : color;
 
-  // 肢体分段长度（上臂/前臂、大腿/小腿）
-  const upperArm = radius * 0.46;
-  const foreArm = radius * 0.48;
-  const thigh = radius * 0.52;
-  const shin = radius * 0.54;
+  ctx.save();
+  ctx.globalAlpha = alpha;
 
-  ctx.translate(cx, cy);
-  ctx.rotate(lean);
-  ctx.scale(squashX, squashY);
-  ctx.translate(-cx, -cy);
+  // 整体变换：以脚底为支点做前倾 / 挤压 / 倒地
+  ctx.translate(cx, groundY);
+  if (unit.animState === 'death') {
+    const dp = clamp01(unit.animTime / 0.45);
+    ctx.rotate(-dir * easeInCubic(dp) * 1.42);
+  } else {
+    ctx.rotate(lean);
+    ctx.scale(squashX, squashY);
+  }
+  ctx.translate(-cx, -groundY);
 
-  // 发光描边
-  ctx.shadowColor = elementGlow;
-  ctx.shadowBlur = isSkill ? 24 : acting ? 16 : 10;
-  ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-  ctx.lineWidth = radius * 0.2;
+  ctx.shadowColor = unit.hurtFlash > 0 ? '#ffffff' : elementGlow;
+  ctx.shadowBlur = isSkill ? 22 : acting ? 15 : 9;
+  ctx.strokeStyle = bodyColor;
+  ctx.fillStyle = bodyColor;
+  ctx.lineWidth = R * 0.19;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 正向运动学：绘制两段关节肢体，返回末端与朝向
-  const limb = (ox: number, oy: number, a1: number, a2: number, l1: number, l2: number) => {
-    const jx = ox + Math.sin(a1) * l1 * dir;
-    const jy = oy + Math.cos(a1) * l1;
-    const ex = jx + Math.sin(a1 + a2) * l2 * dir;
-    const ey = jy + Math.cos(a1 + a2) * l2;
+  // 两段腿 IK：膝盖永远朝前弯，脚掌踩在地面上
+  const solveKnee = (hx: number, hy: number, fx: number, fy: number) => {
+    const dx = (fx - hx) * dir;
+    const dy = fy - hy;
+    const d = Math.min(Math.max(Math.hypot(dx, dy), Math.abs(thigh - shin) + 0.5), thigh + shin - 0.5);
+    const base = Math.atan2(dy, dx);
+    const cosA = Math.max(-1, Math.min(1, (thigh * thigh + d * d - shin * shin) / (2 * thigh * d)));
+    const a1 = base - Math.acos(cosA);
+    return { kx: hx + Math.cos(a1) * thigh * dir, ky: hy + Math.sin(a1) * thigh };
+  };
+  const drawLeg = (hx: number, hy: number, fx: number, fy: number) => {
+    const { kx, ky } = solveKnee(hx, hy, fx, fy);
     ctx.beginPath();
-    ctx.moveTo(ox, oy);
-    ctx.lineTo(jx, jy);
-    ctx.lineTo(ex, ey);
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(kx, ky);
+    ctx.lineTo(fx, fy);
     ctx.stroke();
-    return { x: ex, y: ey, faAbs: a1 + a2 };
+    // 脚掌
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx + dir * R * 0.2, fy);
+    ctx.stroke();
   };
 
-  // ---- 腿部（后腿在身后，先画）----
-  let fLeg1 = 0.16, fLeg2 = 0.14, bLeg1 = -0.16, bLeg2 = 0.14;
-  if (unit.animState === 'walk') {
-    const s = Math.sin(t * 12);
-    fLeg1 = 0.36 * s + 0.1; fLeg2 = 0.22;
-    bLeg1 = -0.36 * s + 0.1; bLeg2 = 0.22;
-  } else if (acting && pose === 'stomp') {
-    // 蓄力提膝，命中蹬地下踏
-    const k = lerp(0.45 * windE, 0.12, extSnap);
-    fLeg1 = lerp(0.2, 0.34, extSnap); fLeg2 = k; bLeg1 = -0.26; bLeg2 = k;
-  } else if (acting && pose === 'thrust') {
-    // 弓步前刺：前腿随命中大幅蹬出
-    fLeg1 = lerp(0.12, 0.66, extSnap); fLeg2 = 0.2; bLeg1 = lerp(-0.2, -0.55, extSnap); bLeg2 = lerp(0.2, 0.5, extSnap);
-  } else if (acting && pose === 'slash') {
-    fLeg1 = lerp(0.24, 0.44, extSnap); bLeg1 = lerp(-0.2, -0.34, extSnap); fLeg2 = 0.24; bLeg2 = 0.24;
-  } else if (acting && pose === 'guard') {
-    fLeg1 = 0.3; bLeg1 = -0.34; fLeg2 = 0.28; bLeg2 = 0.28;
-  }
+  const frontFootX = cx + dir * R * Math.max(0.05, step);
+  const backFootX = cx - dir * R * Math.max(0.05, back);
+  const frontFootY = groundY - liftF;
+  const backFootY = groundY - liftB;
+
+  // 后腿
   ctx.save();
-  ctx.globalAlpha = ctx.globalAlpha * 0.9;
-  limb(cx, hipY, bLeg1, bLeg2, thigh, shin);
+  ctx.globalAlpha = alpha * 0.88;
+  drawLeg(cx - dir * R * 0.05, hipY, backFootX, backFootY);
   ctx.restore();
 
   // 躯干
   ctx.beginPath();
-  ctx.moveTo(cx, neckY);
-  ctx.lineTo(cx, hipY);
+  ctx.moveTo(cx, hipY);
+  ctx.quadraticCurveTo(cx + dir * R * 0.05, (hipY + shoulderY) / 2, cx, shoulderY);
   ctx.stroke();
 
   // 前腿
-  limb(cx, hipY, fLeg1, fLeg2, thigh, shin);
+  drawLeg(cx + dir * R * 0.05, hipY, frontFootX, frontFootY);
 
-  // ---- 手臂：依据姿态取前摇 / 命中角度 [fA1,fA2,bA1,bA2] ----
-  let fA1 = 0.3, fA2 = 0.35, bA1 = -0.3, bA2 = 0.35;
-  // 命中目标角（供挥击拖影采样复用）
-  let poseW = [0.3, 0.35, -0.3, 0.35];
-  let poseS = [0.3, 0.35, -0.3, 0.35];
-  let meleeSwing = false; // 是否为近战挥击（画拖影）
-  if (unit.animState === 'walk') {
-    const s = Math.sin(t * 12);
-    fA1 = 0.3 - s * 0.5; fA2 = 0.4;
-    bA1 = -0.3 + s * 0.5; bA2 = 0.4;
-  } else if (acting) {
-    switch (pose) {
-      case 'punch': {
-        // 连招变化：直拳 / 交叉勾拳 / 上勾拳，依出招序号循环
-        const combo = unit.attackSeq % 3;
-        if (combo === 0) { poseW = [-0.5, 1.6, 0.4, 1.3]; poseS = [1.55, 0.02, -0.7, 1.5]; }        // 直拳
-        else if (combo === 1) { poseW = [0.5, 1.4, -0.6, 1.4]; poseS = [-0.9, 1.5, 1.7, 0.05]; }     // 交叉后手拳
-        else { poseW = [1.9, 1.7, 0.6, 1.2]; poseS = [2.5, 1.9, -0.5, 1.4]; }                         // 上勾拳
-        meleeSwing = true;
-        break;
-      }
-      case 'slash': {
-        // 斜劈 / 反手横扫 交替
-        const alt = unit.attackSeq % 2;
-        if (alt === 0) { poseW = [-1.5, 0.3, -0.6, 0.8]; poseS = [1.25, 0.1, 0.2, 0.8]; }
-        else { poseW = [1.5, 0.3, 0.6, 0.8]; poseS = [-1.1, 0.15, -0.3, 0.8]; }
-        meleeSwing = true;
-        break;
-      }
-      case 'shoot': poseW = [1.4, 0.0, 0.7, 1.4]; poseS = [1.4, 0.0, 1.15, 0.25]; break;
-      case 'cast': poseW = [1.0, 0.25, 0.9, 0.3]; poseS = [1.35, 0.15, 1.2, 0.2]; break;
-      case 'thrust': poseW = [0.2, 1.5, -0.2, 1.2]; poseS = [1.5, 0.05, 1.4, 0.1]; meleeSwing = true; break;
-      case 'guard': poseW = [0.9, 1.2, 0.7, 1.2]; poseS = [0.7, 1.4, 0.55, 1.4]; break;
-      case 'stomp': poseW = [-1.5, 0.1, -1.4, 0.15]; poseS = [1.6, 0.1, 1.5, 0.12]; meleeSwing = true; break;
-    }
-    // 蓄力用 windE 快速到位，命中用带过冲/回落的 extSnap —— 招式更「脆」更有跟随
-    fA1 = lerp(lerp(0.3, poseW[0], windE), poseS[0], extSnap);
-    fA2 = lerp(lerp(0.35, poseW[1], windE), poseS[1], extSnap);
-    bA1 = lerp(lerp(-0.3, poseW[2], windE), poseS[2], extSnap);
-    bA2 = lerp(lerp(0.35, poseW[3], windE), poseS[3], extSnap);
-  }
+  // 肩线
+  const shF = { x: cx + dir * R * 0.1, y: shoulderY + R * 0.02 };
+  const shB = { x: cx - dir * R * 0.12, y: shoulderY + R * 0.02 };
+  ctx.beginPath();
+  ctx.moveTo(shB.x, shB.y);
+  ctx.lineTo(shF.x, shF.y);
+  ctx.stroke();
 
-  // 计算某个「命中进度」下前手末端位置（用于挥击拖影采样）
-  const frontHandAt = (e: number): { x: number; y: number } => {
-    const a1 = lerp(lerp(0.3, poseW[0], windE), poseS[0], e);
-    const a2 = lerp(lerp(0.35, poseW[1], windE), poseS[1], e);
-    const jx = cx + Math.sin(a1) * upperArm * dir;
-    const jy = shoulderY + Math.cos(a1) * upperArm;
-    return { x: jx + Math.sin(a1 + a2) * foreArm * dir, y: jy + Math.cos(a1 + a2) * foreArm };
+  // 手臂正向运动学
+  const armChain = (sx: number, sy: number, a1: number, a2: number) => {
+    const jx = sx + Math.sin(a1) * upperArm * dir;
+    const jy = sy + Math.cos(a1) * upperArm;
+    return {
+      jx,
+      jy,
+      x: jx + Math.sin(a1 + a2) * foreArm * dir,
+      y: jy + Math.cos(a1 + a2) * foreArm,
+      ang: a1 + a2,
+    };
+  };
+  const strokeArm = (sx: number, sy: number, a1: number, a2: number) => {
+    const c = armChain(sx, sy, a1, a2);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(c.jx, c.jy);
+    ctx.lineTo(c.x, c.y);
+    ctx.stroke();
+    // 拳
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, R * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    return c;
   };
 
-  // ---- 挥击拖影（smear）：命中阶段沿手部轨迹残留几道渐隐弧 ----
-  if (acting && meleeSwing && ext > 0.35 && ext < 0.95) {
+  // ---- 挥击拖影：命中阶段沿出手轨迹留下渐隐弧线 ----
+  const meleePose = pose === 'punch' || pose === 'slash' || pose === 'thrust' || pose === 'stomp';
+  if (acting && meleePose && extK > 0.55) {
+    const leadFront = currentKey.lead === 'front';
+    const sh = leadFront ? shF : shB;
+    const handAt = (m: number) => {
+      const a = mixArms(currentKey.chamber, currentKey.strike, m);
+      return armChain(sh.x, sh.y, leadFront ? a.fA1 : a.bA1, leadFront ? a.fA2 : a.bA2);
+    };
     ctx.save();
     ctx.shadowBlur = 0;
-    ctx.lineCap = 'round';
-    const cur = strikeVal(ext);
     for (let i = 1; i <= 4; i++) {
-      const back = strikeVal(Math.max(0, ext - i * 0.11));
-      const a = (1 - i / 5) * 0.28;
-      if (a <= 0) continue;
-      const p0 = frontHandAt(back);
-      const p1 = frontHandAt(cur - (cur - back) * 0.5);
-      ctx.globalAlpha = alpha * flicker * a;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = radius * 0.34 * (1 - i / 6);
+      const p0 = handAt(Math.max(0.1, extK - i * 0.22));
+      const p1 = handAt(Math.max(0.1, extK - (i - 1) * 0.22));
+      ctx.globalAlpha = alpha * 0.34 * (1 - i / 5);
+      ctx.lineWidth = R * 0.22 * (1 - i / 6);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
@@ -277,45 +481,45 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
     ctx.restore();
   }
 
-  // 后臂（身后）
+  // 后臂
   ctx.save();
-  ctx.globalAlpha = ctx.globalAlpha * 0.9;
-  const backHand = limb(cx, shoulderY, bA1, bA2, upperArm, foreArm);
+  ctx.globalAlpha = alpha * 0.9;
+  const backHand = strokeArm(shB.x, shB.y, arms.bA1, arms.bA2);
   ctx.restore();
-  // 前臂（持械手）
-  const frontHand = limb(cx, shoulderY, fA1, fA2, upperArm, foreArm);
+  // 前臂
+  const frontHand = strokeArm(shF.x, shF.y, arms.fA1, arms.fA2);
 
-  // ---- 手中武器 / 拳（呼应姿态）----
-  drawPoseWeapon(ctx, pose, frontHand, backHand, dir, radius, color, ext, acting, alpha * flicker);
+  // 武器 / 拳风
+  drawPoseWeapon(ctx, pose, currentKey, frontHand, backHand, dir, R, bodyColor, alpha, extK, acting);
 
-  // 头部（实心圆）
+  // 头部
   ctx.beginPath();
-  ctx.arc(cx, headCy, headR, 0, Math.PI * 2);
+  ctx.arc(headCx, headCy, headR, 0, Math.PI * 2);
   ctx.fill();
 
   // 头部高光
   ctx.shadowBlur = 0;
   ctx.save();
-  ctx.globalAlpha = alpha * 0.5 * flicker;
+  ctx.globalAlpha = alpha * 0.45;
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(cx - headR * 0.3 * dir, headCy - headR * 0.35, headR * 0.28, 0, Math.PI * 2);
+  ctx.arc(headCx - headR * 0.3 * dir, headCy - headR * 0.32, headR * 0.26, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
   ctx.restore();
 
-  // 技能光环
+  // 技能光环：脚下扩散的能量环
   if (isSkill) {
     ctx.save();
-    ctx.globalAlpha = alpha * (1 - unit.attackProgress) * 0.6;
+    const p = unit.attackProgress;
+    ctx.globalAlpha = alpha * (1 - p) * 0.45;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.shadowColor = elementGlow;
-    ctx.shadowBlur = 20;
-    const r = radius + unit.attackProgress * 40;
+    ctx.shadowBlur = 16;
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    ctx.ellipse(pos.x, pos.y + R, R * 1.05 + p * 46, R * 0.32 + p * 15, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -326,33 +530,78 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   }
 }
 
-interface Hand { x: number; y: number; faAbs: number; }
+// 突进残影：只画简化的剪影轮廓
+export function drawAfterimage(
+  ctx: CanvasRenderingContext2D,
+  unit: BattleUnit,
+  ghost: { x: number; y: number; facing: 'left' | 'right'; life: number; total: number }
+): void {
+  const p = clamp01(ghost.life / ghost.total);
+  const R = unit.radius;
+  const dir = ghost.facing === 'right' ? 1 : -1;
+  const groundY = ghost.y + R;
+  const hipY = groundY - R * 0.95;
+  const shoulderY = hipY - R * 0.8;
+  const headCy = shoulderY - R * 0.06 - R * 0.35;
+  ctx.save();
+  ctx.globalAlpha = 0.28 * p;
+  ctx.strokeStyle = unit.color;
+  ctx.fillStyle = unit.color;
+  ctx.lineWidth = R * 0.16;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = unit.color;
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.arc(ghost.x + dir * R * 0.1, headCy, R * 0.38, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(ghost.x, hipY);
+  ctx.lineTo(ghost.x, shoulderY);
+  ctx.moveTo(ghost.x, hipY);
+  ctx.lineTo(ghost.x + dir * R * 0.34, groundY);
+  ctx.moveTo(ghost.x, hipY);
+  ctx.lineTo(ghost.x - dir * R * 0.34, groundY);
+  ctx.moveTo(ghost.x, shoulderY);
+  ctx.lineTo(ghost.x + dir * R * 0.44, shoulderY + R * 0.32);
+  ctx.moveTo(ghost.x, shoulderY);
+  ctx.lineTo(ghost.x - dir * R * 0.3, shoulderY + R * 0.4);
+  ctx.stroke();
+  ctx.restore();
+}
 
-// 依据出招姿态在手部绘制对应的武器 / 拳 / 法术辉光
+interface Hand {
+  x: number;
+  y: number;
+  ang: number; // 前臂绝对角（0=下，正=朝面向方向）
+}
+
+// 依据出招姿态在手部绘制对应的武器 / 拳风 / 法术辉光
 function drawPoseWeapon(
   ctx: CanvasRenderingContext2D,
-  pose: string,
+  pose: PoseStyle,
+  key: StrikeKey,
   front: Hand,
   back: Hand,
   dir: number,
   radius: number,
   color: string,
-  ext: number,
-  acting: boolean,
-  alpha: number
+  alpha: number,
+  extK: number,
+  acting: boolean
 ): void {
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  const ang = front.faAbs; // 前臂绝对角（0=下，右手系）
-  // 将「关节角」转为屏幕方向向量（与 limb 一致：x=sin*dir, y=cos）
+  const ang = front.ang;
+  // 关节角 → 屏幕方向向量（与手臂绘制一致：x=sin*dir, y=cos）
   const vx = Math.sin(ang) * dir;
   const vy = Math.cos(ang);
 
   switch (pose) {
     case 'slash': {
       // 长剑：沿前臂延长
-      const bladeLen = radius * 1.5;
+      const bladeLen = radius * 1.55;
       ctx.strokeStyle = '#e2e8f0';
       ctx.lineWidth = radius * 0.16;
       ctx.beginPath();
@@ -370,7 +619,7 @@ function drawPoseWeapon(
     }
     case 'thrust': {
       // 长枪：细长直刺
-      const spearLen = radius * 2.0;
+      const spearLen = radius * 2.05;
       ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = radius * 0.12;
       ctx.beginPath();
@@ -389,16 +638,18 @@ function drawPoseWeapon(
       const bowR = radius * 0.9;
       const bx = front.x;
       const by = front.y;
-      const nx = -vy, ny = vx; // 法线
+      const nx = -vy;
+      const ny = vx; // 法线
+      const normalAng = Math.atan2(ny, nx);
       ctx.strokeStyle = '#e2e8f0';
       ctx.lineWidth = radius * 0.1;
       ctx.beginPath();
-      ctx.arc(bx, by, bowR, Math.atan2(ny, nx) - 1.1, Math.atan2(ny, nx) + 1.1);
+      ctx.arc(bx, by, bowR, normalAng - 1.1, normalAng + 1.1);
       ctx.stroke();
       // 弦
-      const tipA = { x: bx + Math.cos(Math.atan2(ny, nx) - 1.1) * bowR, y: by + Math.sin(Math.atan2(ny, nx) - 1.1) * bowR };
-      const tipB = { x: bx + Math.cos(Math.atan2(ny, nx) + 1.1) * bowR, y: by + Math.sin(Math.atan2(ny, nx) + 1.1) * bowR };
-      const pull = acting ? (0.5 - ext * 0.5) : 0.2;
+      const tipA = { x: bx + Math.cos(normalAng - 1.1) * bowR, y: by + Math.sin(normalAng - 1.1) * bowR };
+      const tipB = { x: bx + Math.cos(normalAng + 1.1) * bowR, y: by + Math.sin(normalAng + 1.1) * bowR };
+      const pull = acting ? 0.15 + (1 - clamp01(extK)) * 0.55 : 0.2;
       const nockX = bx - vx * bowR * pull;
       const nockY = by - vy * bowR * pull;
       ctx.strokeStyle = 'rgba(226,232,240,0.7)';
@@ -411,10 +662,10 @@ function drawPoseWeapon(
       break;
     }
     case 'cast': {
-      // 法术：双手间辉光球
-      const mx = (front.x + back.x) / 2 + vx * radius * 0.4;
-      const my = (front.y + back.y) / 2 + vy * radius * 0.4;
-      const orbR = radius * (0.3 + (acting ? ext * 0.35 : 0.1));
+      // 法术：双手间辉光球，命中时膨胀
+      const mx = (front.x + back.x) / 2 + vx * radius * 0.35;
+      const my = (front.y + back.y) / 2 + vy * radius * 0.35;
+      const orbR = radius * (0.26 + (acting ? extK * 0.4 : 0.1));
       ctx.shadowColor = color;
       ctx.shadowBlur = 18;
       ctx.fillStyle = color;
@@ -430,7 +681,7 @@ function drawPoseWeapon(
       break;
     }
     case 'stomp': {
-      // 双手大锤：命中时向下
+      // 双手大锤：巨锤沿前臂方向
       const hammerLen = radius * 1.3;
       const hx = front.x + vx * hammerLen;
       const hy = front.y + vy * hammerLen;
@@ -448,12 +699,12 @@ function drawPoseWeapon(
     }
     case 'guard': {
       // 盾牌：护在身前
-      const sx = front.x + vx * radius * 0.3;
-      const sy = front.y + vy * radius * 0.3;
+      const sx = front.x + dir * radius * 0.18;
+      const sy = front.y;
       ctx.fillStyle = color;
       ctx.globalAlpha = alpha * 0.85;
       ctx.beginPath();
-      ctx.ellipse(sx, sy, radius * 0.36, radius * 0.5, Math.atan2(vy, vx), 0, Math.PI * 2);
+      ctx.ellipse(sx, sy, radius * 0.2, radius * 0.46, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = '#e2e8f0';
@@ -463,20 +714,20 @@ function drawPoseWeapon(
     }
     case 'punch':
     default: {
-      // 拳头 + 命中速度线
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(front.x, front.y, radius * 0.17, 0, Math.PI * 2);
-      ctx.fill();
-      if (acting && ext > 0.5) {
+      // 命中速度线：沿出拳方向拉出几道短促气流
+      if (acting && extK > 0.6) {
+        const lead = key.lead === 'front' ? front : back;
+        const lvx = Math.sin(lead.ang) * dir;
+        const lvy = Math.cos(lead.ang);
         ctx.save();
-        ctx.globalAlpha = alpha * 0.4;
+        ctx.globalAlpha = alpha * 0.42;
         ctx.strokeStyle = color;
-        ctx.lineWidth = radius * 0.1;
+        ctx.lineWidth = radius * 0.09;
         for (let i = 1; i <= 3; i++) {
+          const off = (i - 2) * radius * 0.16;
           ctx.beginPath();
-          ctx.moveTo(front.x - vx * i * 8, front.y - vy * i * 8);
-          ctx.lineTo(front.x - vx * (i * 8 + 10), front.y - vy * (i * 8 + 10));
+          ctx.moveTo(lead.x - lvx * radius * 0.45 - lvy * off, lead.y - lvy * radius * 0.45 + lvx * off);
+          ctx.lineTo(lead.x - lvx * (radius * 0.45 + 14), lead.y - lvy * (radius * 0.45 + 14) + lvx * off);
           ctx.stroke();
         }
         ctx.restore();
@@ -610,7 +861,8 @@ export function drawHitEffect(ctx: CanvasRenderingContext2D, e: HitEffect): void
       for (let s = 0; s <= 1.001; s += 0.06) {
         const px = e.x + Math.cos(a) * len * s - Math.sin(a) * Math.sin(s * Math.PI * 4 + p * 8) * amp;
         const py = e.y + Math.sin(a) * len * s + Math.cos(a) * Math.sin(s * Math.PI * 4 + p * 8) * amp;
-        if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
       }
       ctx.stroke();
       break;

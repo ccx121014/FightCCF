@@ -10,7 +10,7 @@ import { ComboSystem } from './ComboSystem';
 import { ElementalSystem } from './ElementalSystem';
 import { DamageCalculator } from './DamageCalculator';
 import type { DamageNumber, HitEffect, UnitConfig } from '../types';
-import { drawStickFigure, drawBattlefield, drawHitEffect, drawDamageNumber, drawUnitHealthBar } from './renderer';
+import { drawStickFigure, drawBattlefield, drawHitEffect, drawDamageNumber, drawUnitHealthBar, drawAfterimage } from './renderer';
 import { drawEnemyForm, hasEnemyForm } from './enemyForms';
 
 export interface BattleSetup {
@@ -286,24 +286,23 @@ export class BattleManager {
     this.combo.update(dt);
     this.skills.update(dt);
 
-    // 玩家移动
+    // 玩家移动：出招 / 突进 / 受击时锁住脚步（站定出拳更有力），移动带平滑加减速
     if (this.player.isAlive) {
       const speed = this.player.stats.speed;
-      this.player.velocity.x = input.move.x * speed;
-      this.player.velocity.y = input.move.y * speed;
-      if (
-        (input.move.x !== 0 || input.move.y !== 0) &&
-        this.player.animState !== 'attack' &&
-        this.player.animState !== 'skill' &&
-        this.player.animState !== 'hurt'
-      ) {
+      const locked =
+        this.player.isDashing ||
+        this.player.animState === 'attack' ||
+        this.player.animState === 'skill' ||
+        this.player.animState === 'hurt';
+      const targetVx = locked ? 0 : input.move.x * speed;
+      const targetVy = locked ? 0 : input.move.y * speed;
+      const k = Math.min(1, dt * 18);
+      this.player.velocity.x += (targetVx - this.player.velocity.x) * k;
+      this.player.velocity.y += (targetVy - this.player.velocity.y) * k;
+      if (!locked && (input.move.x !== 0 || input.move.y !== 0)) {
         this.player.setAnimation('walk');
         if (input.move.x !== 0) this.player.facing = input.move.x > 0 ? 'right' : 'left';
-      } else if (
-        input.move.x === 0 &&
-        input.move.y === 0 &&
-        this.player.animState === 'walk'
-      ) {
+      } else if (!locked && input.move.x === 0 && input.move.y === 0 && this.player.animState === 'walk') {
         this.player.setAnimation('idle');
       }
     } else {
@@ -320,6 +319,9 @@ export class BattleManager {
         this.scheduleEnemyHit(enemy);
       }
     }
+
+    // 身体碰撞：单位之间保持最小间距，避免完全重叠后互相遮挡
+    this.separateUnits();
 
     // 特效更新
     this.updateEffects(dt);
@@ -340,6 +342,34 @@ export class BattleManager {
 
   private enemyHitQueue: { enemy: Enemy; timer: number }[] = [];
   private scheduledHits: { timer: number; fn: () => void }[] = [];
+
+  /** 将重叠的单位轻轻推开（突进中的单位不参与，避免打断位移） */
+  private separateUnits(): void {
+    const units: BattleUnit[] = [this.player, ...this.enemies].filter((u) => u.isAlive && !u.isDashing);
+    for (let i = 0; i < units.length; i++) {
+      for (let j = i + 1; j < units.length; j++) {
+        const a = units[i];
+        const b = units[j];
+        const dx = b.pos.x - a.pos.x;
+        const dy = b.pos.y - a.pos.y;
+        const dist = Math.hypot(dx, dy) || 0.001;
+        const minDist = a.radius + b.radius + 12;
+        if (dist >= minDist) continue;
+        const push = (minDist - dist) * 0.5;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        a.pos.x -= nx * push;
+        a.pos.y -= ny * push;
+        b.pos.x += nx * push;
+        b.pos.y += ny * push;
+      }
+    }
+    for (const u of units) {
+      const m = u.radius + 10;
+      u.pos.x = Math.max(m, Math.min(this.width - m, u.pos.x));
+      u.pos.y = Math.max(m + 40, Math.min(this.height - m, u.pos.y));
+    }
+  }
 
   private scheduleEnemyHit(enemy: Enemy): void {
     this.enemyHitQueue.push({ enemy, timer: 0.18 });
@@ -446,6 +476,10 @@ export class BattleManager {
     const units: BattleUnit[] = [this.player, ...this.enemies].sort(
       (a, b) => a.pos.y - b.pos.y
     );
+    // 突进残影：画在角色下方
+    for (const u of units) {
+      for (const g of u.ghosts) drawAfterimage(ctx, u, g);
+    }
     for (const u of units) {
       // 敌人若注册了「算法造型」，绘制造型 + 头顶血条；否则回退火柴人
       if (!u.isPlayer && hasEnemyForm(u.characterId)) {
