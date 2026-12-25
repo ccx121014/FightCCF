@@ -221,6 +221,7 @@ function BattleSession({ level }: { level: Level }) {
           return {
             key: ['J', 'K', 'L'][i],
             name: sk.config.name,
+            description: sk.config.description,
             energyCost: sk.config.energyCost,
             cooldownRatio: sk.cooldownRatio,
             cooldownRemaining: sk.cooldownRemaining,
@@ -228,6 +229,7 @@ function BattleSession({ level }: { level: Level }) {
             color: playerChar.avatarColor,
           };
         }),
+        callout: b.skillCallout ? { ...b.skillCallout, color: playerChar.avatarColor } : null,
       });
       rafRef.current = requestAnimationFrame(syncHud);
     };

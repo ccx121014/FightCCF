@@ -92,6 +92,34 @@ const STRIKE_POSES: Record<PoseStyle, { chamber: ArmPose; strike: ArmPose; lead:
     lead: 'front',
     body: { crouch: 0.14, step: 0.5, back: 0.46, lean: 0.24 },
   },
+  // 旋身横扫：双臂向后蓄力，拧腰甩出大弧度横扫
+  spin: {
+    chamber: { fA1: -1.35, fA2: 1.55, bA1: 0.95, bA2: 1.35 },
+    strike: { fA1: 1.72, fA2: 0.34, bA1: 1.42, bA2: 0.42 },
+    lead: 'front',
+    body: { crouch: 0.16, step: 0.52, back: 0.46, lean: 0.14 },
+  },
+  // 扇形释放：双手合于胸前，向斜上与斜下同时张开
+  fan: {
+    chamber: { fA1: 0.62, fA2: 1.62, bA1: 0.66, bA2: 1.62 },
+    strike: { fA1: 1.98, fA2: 0.18, bA1: 0.42, bA2: 0.24 },
+    lead: 'front',
+    body: { crouch: 0.08, step: 0.34, back: 0.4, lean: -0.04 },
+  },
+  // 贯注光束：后手蓄能收于腰侧，前手笔直前指
+  beam: {
+    chamber: { fA1: 0.3, fA2: 1.78, bA1: -0.5, bA2: 1.72 },
+    strike: { fA1: 1.58, fA2: 0.0, bA1: -0.62, bA2: 0.95 },
+    lead: 'front',
+    body: { crouch: 0.1, step: 0.58, back: 0.46, lean: 0.1 },
+  },
+  // 领域召唤：沉肩蓄势后单臂高举、身姿挺立
+  summon: {
+    chamber: { fA1: -1.9, fA2: 0.95, bA1: 0.55, bA2: 1.45 },
+    strike: { fA1: -2.92, fA2: 0.12, bA1: 0.72, bA2: 1.3 },
+    lead: 'front',
+    body: { crouch: 0.0, step: 0.3, back: 0.34, lean: -0.06 },
+  },
 };
 
 function mixArms(a: ArmPose, b: ArmPose, u: number): ArmPose {
@@ -144,6 +172,14 @@ function strikeKey(pose: PoseStyle, seed: number): StrikeKey {
       chamber: { fA1: -0.5, fA2: 1.5, bA1: 0.9, bA2: 1.0 },
       strike: { fA1: 1.56, fA2: 0.0, bA1: 1.3, bA2: 0.16 },
       lead: 'front',
+    };
+  }
+  if (pose === 'spin' && v === 1) {
+    // 反向回旋：换另一侧手臂带出
+    return {
+      chamber: { fA1: 0.9, fA2: 1.5, bA1: -1.3, bA2: 1.5 },
+      strike: { fA1: 1.3, fA2: 0.4, bA1: 1.85, bA2: 0.3 },
+      lead: 'back',
     };
   }
   return { chamber: base.chamber, strike: base.strike, lead: base.lead };
@@ -207,6 +243,9 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   const acting = unit.animState === 'attack' || unit.animState === 'skill';
   const isSkill = unit.animState === 'skill';
   const pose = unit.currentPose;
+  // 武器由角色主姿态决定（剑/枪/弓/法球/盾/锤），出招姿态只决定肢体动作，
+  // 这样角色释放不同技能时不会突然换掉自己的招牌武器
+  const weapon = unit.defaultPose;
 
   const alpha = unit.isAlive ? 1 : Math.max(0, 1 - unit.animTime / 0.6);
 
@@ -337,6 +376,57 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
     lungeK = extK * 1.0 - chamberK * 0.5;
   }
 
+  // ---- 技能专属场地痕迹：旋身横扫的弧光 / 召唤领域的法阵 ----
+  if (acting && pose === 'spin' && extK > 0.3) {
+    const u = clamp01(extK);
+    const cy = pos.y + R * 0.05;
+    const rx = R * (1.2 + u * 0.85);
+    const ry = R * 0.6;
+    const mid = dir > 0 ? 0 : Math.PI;
+    const half = 1.05 * u;
+    ctx.save();
+    ctx.shadowBlur = 0;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const decay = 1 - i * 0.3;
+      ctx.globalAlpha = alpha * 0.42 * decay;
+      ctx.strokeStyle = i === 0 ? '#ffffff' : color;
+      ctx.lineWidth = R * 0.2 * decay;
+      ctx.beginPath();
+      ctx.ellipse(pos.x, cy, rx * (1 - i * 0.12), ry * (1 - i * 0.12), 0, mid - half * decay, mid + half * decay);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (acting && pose === 'summon') {
+    const grow = clamp01(extK);
+    const ringR = R * (0.85 + grow * 0.7);
+    const fy = pos.y + R + 2;
+    ctx.save();
+    ctx.shadowColor = elementGlow;
+    ctx.shadowBlur = 16;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = R * 0.075;
+    ctx.globalAlpha = alpha * (0.28 + grow * 0.55);
+    ctx.beginPath();
+    ctx.ellipse(pos.x, fy, ringR, ringR * 0.34, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha *= 0.75;
+    ctx.beginPath();
+    ctx.ellipse(pos.x, fy, ringR * 0.64, ringR * 0.22, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    // 旋转刻度：让法阵看起来在运转
+    const rot = t * 1.8;
+    for (let i = 0; i < 6; i++) {
+      const a = rot + (i * Math.PI * 2) / 6;
+      ctx.beginPath();
+      ctx.moveTo(pos.x + Math.cos(a) * ringR * 0.72, fy + Math.sin(a) * ringR * 0.72 * 0.34);
+      ctx.lineTo(pos.x + Math.cos(a) * ringR * 1.04, fy + Math.sin(a) * ringR * 1.04 * 0.34);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // ---- 骨架几何 ----
   const lunge = acting ? dir * lungeK * R * 0.58 : 0;
   const cx = pos.x + lunge;
@@ -458,7 +548,14 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   };
 
   // ---- 挥击拖影：命中阶段沿出手轨迹留下渐隐弧线 ----
-  const meleePose = pose === 'punch' || pose === 'slash' || pose === 'thrust' || pose === 'stomp';
+  const meleePose =
+    pose === 'punch' ||
+    pose === 'slash' ||
+    pose === 'thrust' ||
+    pose === 'stomp' ||
+    pose === 'spin' ||
+    pose === 'fan' ||
+    pose === 'beam';
   if (acting && meleePose && extK > 0.55) {
     const leadFront = currentKey.lead === 'front';
     const sh = leadFront ? shF : shB;
@@ -489,8 +586,8 @@ export function drawStickFigure(ctx: CanvasRenderingContext2D, unit: BattleUnit)
   // 前臂
   const frontHand = strokeArm(shF.x, shF.y, arms.fA1, arms.fA2);
 
-  // 武器 / 拳风
-  drawPoseWeapon(ctx, pose, currentKey, frontHand, backHand, dir, R, bodyColor, alpha, extK, acting);
+  // 武器 / 招式痕迹
+  drawPoseWeapon(ctx, weapon, pose, currentKey, frontHand, backHand, dir, R, bodyColor, alpha, extK, acting);
 
   // 头部
   ctx.beginPath();
@@ -576,10 +673,11 @@ interface Hand {
   ang: number; // 前臂绝对角（0=下，正=朝面向方向）
 }
 
-// 依据出招姿态在手部绘制对应的武器 / 拳风 / 法术辉光
+// 依据角色的招牌武器与本次出招姿态，绘制武器 / 招式痕迹
 function drawPoseWeapon(
   ctx: CanvasRenderingContext2D,
-  pose: PoseStyle,
+  weapon: PoseStyle,
+  motion: PoseStyle,
   key: StrikeKey,
   front: Hand,
   back: Hand,
@@ -598,7 +696,7 @@ function drawPoseWeapon(
   const vx = Math.sin(ang) * dir;
   const vy = Math.cos(ang);
 
-  switch (pose) {
+  switch (weapon) {
     case 'slash': {
       // 长剑：沿前臂延长
       const bladeLen = radius * 1.55;
@@ -662,10 +760,10 @@ function drawPoseWeapon(
       break;
     }
     case 'cast': {
-      // 法术：双手间辉光球，命中时膨胀
-      const mx = (front.x + back.x) / 2 + vx * radius * 0.35;
-      const my = (front.y + back.y) / 2 + vy * radius * 0.35;
-      const orbR = radius * (0.26 + (acting ? extK * 0.4 : 0.1));
+      // 法术：掌心聚能辉光球，出招时膨胀
+      const mx = front.x + vx * radius * 0.22;
+      const my = front.y + vy * radius * 0.22;
+      const orbR = radius * (0.24 + (acting ? extK * 0.38 : 0.08));
       ctx.shadowColor = color;
       ctx.shadowBlur = 18;
       ctx.fillStyle = color;
@@ -714,26 +812,84 @@ function drawPoseWeapon(
     }
     case 'punch':
     default: {
-      // 命中速度线：沿出拳方向拉出几道短促气流
-      if (acting && extK > 0.6) {
-        const lead = key.lead === 'front' ? front : back;
-        const lvx = Math.sin(lead.ang) * dir;
-        const lvy = Math.cos(lead.ang);
-        ctx.save();
-        ctx.globalAlpha = alpha * 0.42;
-        ctx.strokeStyle = color;
-        ctx.lineWidth = radius * 0.09;
-        for (let i = 1; i <= 3; i++) {
-          const off = (i - 2) * radius * 0.16;
-          ctx.beginPath();
-          ctx.moveTo(lead.x - lvx * radius * 0.45 - lvy * off, lead.y - lvy * radius * 0.45 + lvx * off);
-          ctx.lineTo(lead.x - lvx * (radius * 0.45 + 14), lead.y - lvy * (radius * 0.45 + 14) + lvx * off);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
+      // 空手：没有武器，仅靠招式痕迹表现
       break;
     }
+  }
+
+  // ---- 招式痕迹：由技能姿态决定，和角色武器无关 ----
+  if (acting && extK > 0.45) {
+    const k = clamp01(extK);
+    ctx.save();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    if (motion === 'punch') {
+      // 命中速度线：沿出拳方向拉出几道短促气流
+      const lead = key.lead === 'front' ? front : back;
+      const lvx = Math.sin(lead.ang) * dir;
+      const lvy = Math.cos(lead.ang);
+      ctx.globalAlpha = alpha * 0.42;
+      ctx.lineWidth = radius * 0.09;
+      for (let i = 1; i <= 3; i++) {
+        const off = (i - 2) * radius * 0.16;
+        ctx.beginPath();
+        ctx.moveTo(lead.x - lvx * radius * 0.45 - lvy * off, lead.y - lvy * radius * 0.45 + lvx * off);
+        ctx.lineTo(lead.x - lvx * (radius * 0.45 + 14), lead.y - lvy * (radius * 0.45 + 14) + lvx * off);
+        ctx.stroke();
+      }
+    } else if (motion === 'fan') {
+      // 三道张开的射线：提示分裂 / 多目标技能
+      const angle = Math.atan2(vy, vx);
+      for (let i = -1; i <= 1; i++) {
+        const a = angle + i * 0.3;
+        const len = radius * (0.85 + k * 0.55) * (i === 0 ? 1.1 : 0.9);
+        ctx.globalAlpha = alpha * (0.55 - Math.abs(i) * 0.14);
+        ctx.lineWidth = radius * 0.085;
+        ctx.beginPath();
+        ctx.moveTo(front.x + Math.cos(a) * radius * 0.28, front.y + Math.sin(a) * radius * 0.28);
+        ctx.lineTo(front.x + Math.cos(a) * len, front.y + Math.sin(a) * len);
+        ctx.stroke();
+      }
+    } else if (motion === 'beam') {
+      // 沿指尖射出的贯注光束
+      const len = radius * (1.1 + k * 1.5);
+      const ex = front.x + vx * len;
+      const ey = front.y + vy * len;
+      ctx.globalAlpha = alpha * 0.5;
+      ctx.lineWidth = radius * 0.16;
+      ctx.beginPath();
+      ctx.moveTo(front.x, front.y);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.lineWidth = radius * 0.06;
+      ctx.beginPath();
+      ctx.moveTo(front.x, front.y);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ex, ey, radius * (0.1 + 0.08 * k), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (motion === 'summon') {
+      // 高举的手掌上方聚起星环
+      const rr = radius * (0.34 + 0.22 * k);
+      ctx.globalAlpha = alpha * 0.75;
+      ctx.lineWidth = radius * 0.075;
+      ctx.beginPath();
+      ctx.arc(front.x, front.y - rr * 0.3, rr, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 5; i++) {
+        const a = -Math.PI / 2 + (i - 2) * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(front.x + Math.cos(a) * rr * 1.15, front.y - rr * 0.3 + Math.sin(a) * rr * 1.15);
+        ctx.lineTo(front.x + Math.cos(a) * rr * 1.75, front.y - rr * 0.3 + Math.sin(a) * rr * 1.75);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
   ctx.restore();
 }

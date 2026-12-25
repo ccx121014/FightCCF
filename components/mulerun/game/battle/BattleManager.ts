@@ -108,6 +108,14 @@ export class BattleManager {
     return 0;
   }
 
+  private playerCallout: { name: string; key: number; age: number } | null = null;
+  private calloutSeq = 0;
+
+  /** 玩家最近释放的技能名（HUD 浮字用），age 为已显示秒数 */
+  get skillCallout(): { name: string; key: number; age: number } | null {
+    return this.playerCallout;
+  }
+
   get combatState(): { chain: number; guarding: boolean; parrying: boolean } {
     return { chain: this.combo.max, guarding: false, parrying: false };
   }
@@ -156,7 +164,11 @@ export class BattleManager {
     if (this.phase !== 'playing' || !this.player.isAlive) return;
     const ctx = this.buildContext(this.player, this.aliveEnemies);
     const cost = this.skills.useSkill(index, ctx, this.energy.current);
-    if (cost > 0) this.energy.consume(cost);
+    if (cost > 0) {
+      this.energy.consume(cost);
+      const used = this.skills.getSkill(index);
+      if (used) this.playerCallout = { name: used.config.name, key: ++this.calloutSeq, age: 0 };
+    }
   }
 
   // ---- 伤害施加 ----
@@ -285,6 +297,11 @@ export class BattleManager {
     this.energy.update(dt);
     this.combo.update(dt);
     this.skills.update(dt);
+
+    if (this.playerCallout) {
+      this.playerCallout.age += dt;
+      if (this.playerCallout.age > 1.2) this.playerCallout = null;
+    }
 
     // 玩家移动：出招 / 突进 / 受击时锁住脚步（站定出拳更有力），移动带平滑加减速
     if (this.player.isAlive) {

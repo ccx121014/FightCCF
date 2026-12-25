@@ -3,6 +3,7 @@ import { memo } from 'react';
 export interface SkillSlot {
   key: string;
   name: string;
+  description?: string;
   energyCost: number;
   cooldownRatio: number;
   cooldownRemaining: number;
@@ -24,11 +25,16 @@ function SkillBarComp({ slots, energy, onTap }: Props) {
         return (
           <button
             key={s.key}
+            type="button"
+            title={s.description ? `${s.name}：${s.description}` : s.name}
+            aria-label={`${s.name}，消耗 ${s.energyCost} 能量${s.ready ? '' : '，冷却中'}`}
+            aria-disabled={!affordable}
             onClick={() => onTap?.(i)}
             style={{
               position: 'relative',
-              width: 58,
-              height: 58,
+              width: 64,
+              height: 66,
+              padding: '4px 2px',
               borderRadius: 12,
               border: `2px solid ${affordable ? s.color : 'rgba(255,255,255,0.15)'}`,
               background: affordable
@@ -38,6 +44,7 @@ function SkillBarComp({ slots, energy, onTap }: Props) {
               overflow: 'hidden',
               transition: 'all 0.15s ease',
               opacity: s.energyCost > energy ? 0.5 : 1,
+              cursor: affordable ? 'pointer' : 'default',
             }}
           >
             {/* 冷却遮罩 */}
@@ -52,9 +59,36 @@ function SkillBarComp({ slots, energy, onTap }: Props) {
                 }}
               />
             )}
-            <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
-              <span style={{ fontSize: 18, fontWeight: 900, color: '#fff' }}>{s.key}</span>
-              <span style={{ fontSize: 9, color: '#7dd3fc', fontWeight: 700 }}>⚡{s.energyCost}</span>
+            <div
+              style={{
+                position: 'relative',
+                zIndex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '100%',
+                gap: 1,
+              }}
+            >
+              <span style={{ fontSize: 14, fontWeight: 900, color: '#fff', lineHeight: 1 }}>{s.key}</span>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  color: '#f1f5f9',
+                  lineHeight: 1.2,
+                  maxWidth: '100%',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {s.name}
+              </span>
+              <span style={{ fontSize: 8, color: '#7dd3fc', fontWeight: 700, lineHeight: 1.1 }}>
+                ⚡{s.energyCost}
+              </span>
               {s.cooldownRemaining > 0 && (
                 <span style={{ position: 'absolute', fontSize: 16, fontWeight: 900, color: '#fff' }}>
                   {s.cooldownRemaining.toFixed(1)}
