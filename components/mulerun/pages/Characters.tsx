@@ -3,17 +3,26 @@ import { CHARACTERS } from '@/data/characters';
 import { useCharacterStore } from '@/stores/characterStore';
 import { CharacterCard } from '@/components/CharacterCard';
 import { CharacterDetail } from '@/components/CharacterDetail';
+import { selectCharacter } from '@/services/gameActions';
 import type { Character } from '@shared/types';
 
 export default function Characters() {
   const owned = useCharacterStore((s) => s.owned);
   const selectedId = useCharacterStore((s) => s.selectedId);
-  const select = useCharacterStore((s) => s.select);
 
   const [detail, setDetail] = useState<Character | null>(null);
 
   const ownedIds = new Set(owned.map((c) => c.characterId));
   const ownedChars = CHARACTERS.filter((c) => ownedIds.has(c.id));
+
+  async function handleSelect(characterId: string) {
+    try {
+      await selectCharacter(characterId);
+      setDetail(null);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : '切换出战角色失败，请稍后重试');
+    }
+  }
 
   return (
     <div className="page">
@@ -41,10 +50,7 @@ export default function Characters() {
           owned={ownedIds.has(detail.id)}
           isSelected={detail.id === selectedId}
           userChar={owned.find((o) => o.characterId === detail.id)}
-          onSelect={() => {
-            select(detail.id);
-            setDetail(null);
-          }}
+          onSelect={() => void handleSelect(detail.id)}
           onClose={() => setDetail(null)}
         />
       )}

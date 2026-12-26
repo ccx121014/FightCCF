@@ -2,7 +2,7 @@ import { BATTLE_CONFIG, type ElementType } from '@shared/constants';
 import type { BattlePhase, BattleRating } from '@shared/types';
 import { BattleUnit } from '../entities/BattleUnit';
 import { Player } from '../entities/Player';
-import { Enemy } from '../entities/Enemy';
+import { Enemy, type EnemyAction } from '../entities/Enemy';
 import { SkillManager } from '../skills/SkillManager';
 import type { SkillContext } from '../skills/Skill';
 import { EnergySystem } from './EnergySystem';
@@ -12,6 +12,41 @@ import { DamageCalculator } from './DamageCalculator';
 import type { DamageNumber, HitEffect, UnitConfig } from '../types';
 import { drawStickFigure, drawBattlefield, drawHitEffect, drawDamageNumber, drawUnitHealthBar, drawAfterimage } from './renderer';
 import { drawEnemyForm, hasEnemyForm } from './enemyForms';
+import {
+  drawEnemyProjectile,
+  drawEnemySkillCallout,
+  drawEnemyTelegraph,
+  type EnemySkillPattern,
+} from './enemyAttacks';
+
+/** 敌人技能预警：读条完成后才真正结算伤害 */
+interface EnemyTelegraph {
+  enemy: Enemy;
+  skill: EnemySkillPattern;
+  x: number;
+  y: number;
+  age: number;
+  duration: number;
+  color: string;
+}
+
+/** 敌方飞行道具（远程普攻 / 散射技能） */
+interface EnemyProjectile {
+  enemy: Enemy;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  dirX: number;
+  dirY: number;
+  speed: number;
+  remaining: number;
+  effect: HitEffect['type'];
+  color: string;
+  radius: number;
+  multiplier: number;
+  stagger: boolean;
+}
 
 export interface BattleSetup {
   player: UnitConfig;
@@ -50,6 +85,8 @@ export class BattleManager {
 
   private damageNumbers: DamageNumber[] = [];
   private hitEffects: HitEffect[] = [];
+  private enemyTelegraphs: EnemyTelegraph[] = [];
+  private enemyProjectiles: EnemyProjectile[] = [];
   private effectIdSeq = 0;
   private totalDamage = 0;
 
@@ -177,7 +214,8 @@ export class BattleManager {
     target: BattleUnit,
     multiplier: number,
     element: ElementType,
-    isSkill: boolean
+    isSkill: boolean,
+    opts?: { stagger?: boolean; knockback?: number }
   ): void {
     if (!target.isAlive) return;
     const isPlayerAttack = attacker.isPlayer;
@@ -204,8 +242,8 @@ export class BattleManager {
       knockback = isSkill ? 1 : 0.25;
       stagger = isSkill;
     } else {
-      knockback = 0.5;
-      stagger = true;
+      knockback = opts?.knockback ?? 0.5;
+      stagger = opts?.stagger ?? true;
     }
     const applied = target.takeDamage(result.amount, attacker.pos.x, { knockback, stagger });
     if (!applied) return;
@@ -329,11 +367,10 @@ export class BattleManager {
 
     // 敌人 AI
     for (const enemy of this.enemies) {
-      const didAttack = enemy.think(dt, this.player, { w: this.width, h: this.height });
+      const action = enemy.think(dt, this.player, { w: this.width, h: this.height });
       enemy.update(dt, { w: this.width, h: this.height });
-      if (didAttack && this.player.isAlive) {
-        // 敌人命中判定：攻击动画中点造成伤害
-        this.scheduleEnemyHit(enemy);
+      if (action && this.player.isAlive) {
+        this.handleEnemyAction(enemy, action);
       }
     }
 
@@ -357,7 +394,6 @@ export class BattleManager {
     }
   }
 
-  private enemyHitQueue: { enemy: Enemy; timer: number }[] = [];
   private scheduledHits: { timer: number; fn: () => void }[] = [];
 
   /** 将重叠的单位轻轻推开（突进中的单位不参与，避免打断位移） */
@@ -388,8 +424,293 @@ export class BattleManager {
     }
   }
 
-  private scheduleEnemyHit(enemy: Enemy): void {
-    this.enemyHitQueue.push({ enemy, timer: 0.18 });
+  /** 敌人发起普攻或技能：普攻按档案排布多段命中 / 弹道，技能先进入带预警的读条 */
+  private handleEnemyAction(enemy: Enemy, action: EnemyAction): void {
+    if (!enemy.isAlive) return;
+
+    if (action.type === 'skill' && action.skill) {
+      const skill = action.skill;
+      let tx = action.targetX;
+      let ty = action.targetY;
+      if (skill.kind === 'beam') {
+        // 光束预警沿施法方向延伸至完整射程，与最终光束长度保持一致
+        const ang = Math.atan2(ty - enemy.pos.y, tx - enemy.pos.x);
+        const len = Math.max(Math.hypot(tx - enemy.pos.x, ty - enemy.pos.y) + 40, skill.range);
+        tx = enemy.pos.x + Math.cos(ang) * len;
+        ty = enemy.pos.y + Math.sin(ang) * len;
+      }
+      this.enemyTelegraphs.push({
+        enemy,
+        skill,
+        x: tx,
+        y: ty,
+        age: 0,
+        duration: skill.telegraph,
+        color: enemy.color,
+      });
+      return;
+    }
+
+    const n = action.normal;
+    if (!n) return;
+
+    if (n.kind === 'ranged') {
+      for (let i = 0; i < n.hits; i++) {
+        this.scheduledHits.push({
+          timer: n.windup + i * n.interval,
+          fn: () => {
+            if (!enemy.isAlive || !this.player.isAlive) return;
+            this.spawnEffect(enemy.pos.x, enemy.pos.y - 6, 'ring', enemy.color, 18);
+            this.launchEnemyProjectile(
+              enemy,
+              enemy.pos.x,
+              enemy.pos.y - 6,
+              action.targetX,
+              action.targetY,
+              n.effect,
+              enemy.color,
+              n.size ?? 38,
+              n.multiplier,
+              n.speed ?? 520,
+              n.hits === 1
+            );
+          },
+        });
+      }
+      return;
+    }
+
+    for (let i = 0; i < n.hits; i++) {
+      const last = i === n.hits - 1;
+      this.scheduledHits.push({
+        timer: n.windup + i * n.interval,
+        fn: () => {
+          if (!enemy.isAlive || !this.player.isAlive) return;
+          if (enemy.distanceTo(this.player) > n.range + 30) return;
+          const angle = Math.atan2(this.player.pos.y - enemy.pos.y, this.player.pos.x - enemy.pos.x);
+          this.applyDamage(enemy, this.player, n.multiplier, enemy.element, false, {
+            stagger: last,
+            knockback: last ? 0.5 : 0.15,
+          });
+          this.spawnEnemyStrikeEffect(enemy, n.effect, n.size ?? 34, angle);
+          this.addScreenShake(0.12, 4);
+        },
+      });
+    }
+  }
+
+  /** 命中特效：有方向的特效（穿刺 / 连线 / 分叉 / 波纹 / 箭）从敌人指向玩家，其余落在玩家身上 */
+  private spawnEnemyStrikeEffect(enemy: Enemy, effect: HitEffect['type'], size: number, angle: number): void {
+    const directional =
+      effect === 'arrow' || effect === 'wave' || effect === 'pierce' || effect === 'chain' || effect === 'split';
+    const px = this.player.pos.x;
+    const py = this.player.pos.y;
+    if (directional) {
+      const len = Math.max(size, Math.hypot(px - enemy.pos.x, py - enemy.pos.y));
+      this.spawnEffect(enemy.pos.x, enemy.pos.y - 6, effect, enemy.color, len, { angle, tx: px, ty: py });
+    } else {
+      this.spawnEffect(px, py, effect, enemy.color, size, { angle });
+    }
+  }
+
+  private launchEnemyProjectile(
+    enemy: Enemy,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    effect: HitEffect['type'],
+    color: string,
+    radius: number,
+    multiplier: number,
+    speed: number,
+    stagger: boolean
+  ): void {
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const dist = Math.hypot(dx, dy) || 1;
+    this.enemyProjectiles.push({
+      enemy,
+      x: fromX,
+      y: fromY,
+      tx: toX,
+      ty: toY,
+      dirX: dx / dist,
+      dirY: dy / dist,
+      speed,
+      remaining: Math.max(12, dist),
+      effect,
+      color,
+      radius,
+      multiplier,
+      stagger,
+    });
+  }
+
+  /** 技能预警读完：按种类结算（光束 / 范围 / 连锁 / 齐射 / 突进 / 牵引） */
+  private executeEnemySkill(
+    enemy: Enemy,
+    skill: EnemySkillPattern,
+    tx: number,
+    ty: number,
+    color: string
+  ): void {
+    if (!enemy.isAlive || !this.player.isAlive) return;
+    const angle = Math.atan2(ty - enemy.pos.y, tx - enemy.pos.x);
+    const dist = Math.hypot(tx - enemy.pos.x, ty - enemy.pos.y);
+    const mult =
+      skill.multiplier * (skill.missingHpBonus ? 1 + (1 - enemy.hpRatio) * skill.missingHpBonus : 1);
+
+    switch (skill.kind) {
+      case 'beam': {
+        const length = Math.max(dist, 40);
+        const pulses = Math.max(1, skill.hits);
+        for (let i = 0; i < pulses; i++) {
+          this.scheduledHits.push({
+            timer: i * skill.interval,
+            fn: () => {
+              if (!enemy.isAlive) return;
+              const ox = enemy.pos.x;
+              const oy = enemy.pos.y;
+              this.spawnEffect(ox, oy - 6, skill.effect, color, length, {
+                angle,
+                tx: ox + Math.cos(angle) * length,
+                ty: oy + Math.sin(angle) * length,
+              });
+              this.addScreenShake(0.24, 8);
+              const px = this.player.pos.x;
+              const py = this.player.pos.y;
+              const proj = (px - ox) * Math.cos(angle) + (py - oy) * Math.sin(angle);
+              const perp = Math.abs(-(px - ox) * Math.sin(angle) + (py - oy) * Math.cos(angle));
+              if (this.player.isAlive && proj > 0 && proj < length && perp <= skill.radius + 12) {
+                this.applyDamage(enemy, this.player, mult, enemy.element, false);
+                this.spawnEffect(px, py, 'burst', color, 34);
+              }
+            },
+          });
+        }
+        break;
+      }
+      case 'aoe': {
+        this.spawnEffect(tx, ty, skill.effect, color, skill.radius);
+        this.spawnEffect(tx, ty, 'ring', color, skill.radius);
+        this.addScreenShake(0.22, 7);
+        if (Math.hypot(this.player.pos.x - tx, this.player.pos.y - ty) <= skill.radius + 18) {
+          this.applyDamage(enemy, this.player, mult, enemy.element, false);
+          this.spawnEffect(this.player.pos.x, this.player.pos.y, 'burst', color, 32);
+        }
+        break;
+      }
+      case 'chain': {
+        const hits = Math.max(1, skill.hits);
+        for (let i = 0; i < hits; i++) {
+          const last = i === hits - 1;
+          this.scheduledHits.push({
+            timer: i * skill.interval,
+            fn: () => {
+              if (!enemy.isAlive || !this.player.isAlive) return;
+              const px = this.player.pos.x;
+              const py = this.player.pos.y;
+              const len = Math.max(40, enemy.distanceTo(this.player));
+              this.spawnEffect(enemy.pos.x, enemy.pos.y - 6, skill.effect, color, len, {
+                angle: Math.atan2(py - enemy.pos.y, px - enemy.pos.x),
+                tx: px,
+                ty: py,
+              });
+              if (enemy.distanceTo(this.player) <= skill.range + 30) {
+                this.applyDamage(enemy, this.player, mult, enemy.element, false, {
+                  stagger: last,
+                  knockback: last ? 0.5 : 0.15,
+                });
+              }
+            },
+          });
+        }
+        break;
+      }
+      case 'volley': {
+        const count = Math.max(1, skill.count ?? 3);
+        const spread = skill.spread ?? 0.16;
+        const jitter = skill.jitter ?? 0;
+        for (let i = 0; i < count; i++) {
+          this.scheduledHits.push({
+            timer: i * skill.interval,
+            fn: () => {
+              if (!enemy.isAlive || !this.player.isAlive) return;
+              const aim = Math.atan2(ty - enemy.pos.y, tx - enemy.pos.x) + (i - (count - 1) / 2) * spread;
+              const reach = Math.max(60, Math.hypot(tx - enemy.pos.x, ty - enemy.pos.y));
+              const jx = jitter ? (Math.random() - 0.5) * 2 * jitter : 0;
+              const jy = jitter ? (Math.random() - 0.5) * 2 * jitter : 0;
+              this.launchEnemyProjectile(
+                enemy,
+                enemy.pos.x,
+                enemy.pos.y - 6,
+                enemy.pos.x + Math.cos(aim) * reach + jx,
+                enemy.pos.y + Math.sin(aim) * reach + jy,
+                skill.effect,
+                color,
+                skill.radius,
+                mult,
+                skill.speed ?? 520,
+                false
+              );
+            },
+          });
+        }
+        break;
+      }
+      case 'dash': {
+        const ox = enemy.pos.x;
+        const oy = enemy.pos.y;
+        const trailAngle = Math.atan2(ty - oy, tx - ox);
+        this.spawnEffect(ox, oy - 6, 'pierce', color, Math.max(30, Math.hypot(tx - ox, ty - oy)), {
+          angle: trailAngle,
+          tx,
+          ty,
+        });
+        enemy.startDash(tx, ty, 0.14);
+        this.scheduledHits.push({
+          timer: 0.17,
+          fn: () => {
+            if (!enemy.isAlive) return;
+            this.spawnEffect(tx, ty, skill.effect, color, skill.radius);
+            this.spawnEffect(tx, ty, 'ring', color, skill.radius);
+            this.addScreenShake(0.2, 7);
+            if (
+              this.player.isAlive &&
+              Math.hypot(this.player.pos.x - tx, this.player.pos.y - ty) <= skill.radius + 18
+            ) {
+              this.applyDamage(enemy, this.player, mult, enemy.element, false);
+            }
+          },
+        });
+        break;
+      }
+      case 'pull': {
+        const px = this.player.pos.x;
+        const py = this.player.pos.y;
+        this.spawnEffect(enemy.pos.x, enemy.pos.y - 6, skill.effect, color, Math.max(40, dist), {
+          angle,
+          tx: px,
+          ty: py,
+        });
+        // 把玩家拖向施法者
+        const pullAngle = Math.atan2(enemy.pos.y - py, enemy.pos.x - px);
+        this.player.knockback.x = Math.cos(pullAngle) * 320;
+        this.player.knockback.y = Math.sin(pullAngle) * 320;
+        this.scheduledHits.push({
+          timer: 0.16,
+          fn: () => {
+            if (!enemy.isAlive || !this.player.isAlive) return;
+            if (enemy.distanceTo(this.player) <= skill.range + 60) {
+              this.applyDamage(enemy, this.player, mult, enemy.element, false);
+              this.spawnEffect(this.player.pos.x, this.player.pos.y, 'burst', color, 30);
+            }
+          },
+        });
+        break;
+      }
+    }
   }
 
   private updateEffects(dt: number): void {
@@ -403,17 +724,35 @@ export class BattleManager {
       return true;
     });
 
-    // 敌人攻击命中延迟
-    this.enemyHitQueue = this.enemyHitQueue.filter((q) => {
-      q.timer -= dt;
-      if (q.timer <= 0) {
-        if (q.enemy.isAlive && this.player.isAlive && q.enemy.distanceTo(this.player) <= q.enemy.attackRange + 20) {
-          this.applyDamage(q.enemy, this.player, 1.0, q.enemy.element, false);
-          this.spawnEffect(this.player.pos.x, this.player.pos.y, 'hit', '#ff5555', 24);
-        }
+    // 敌人技能预警：读条完成后结算
+    this.enemyTelegraphs = this.enemyTelegraphs.filter((t) => {
+      if (!t.enemy.isAlive) return false;
+      t.age += dt;
+      if (t.age >= t.duration) {
+        this.executeEnemySkill(t.enemy, t.skill, t.x, t.y, t.color);
         return false;
       }
       return true;
+    });
+
+    // 敌方飞行道具：抵达落点后才判定命中（可以走位躲开）
+    this.enemyProjectiles = this.enemyProjectiles.filter((p) => {
+      if (!p.enemy.isAlive) return false;
+      const step = Math.min(p.remaining, p.speed * dt);
+      p.x += p.dirX * step;
+      p.y += p.dirY * step;
+      p.remaining -= step;
+      if (p.remaining > 0) return true;
+      if (this.player.isAlive && Math.hypot(this.player.pos.x - p.tx, this.player.pos.y - p.ty) <= 44) {
+        this.applyDamage(p.enemy, this.player, p.multiplier, p.enemy.element, false, {
+          stagger: p.stagger,
+          knockback: p.stagger ? 0.5 : 0.2,
+        });
+        this.spawnEffect(p.tx, p.ty, 'burst', p.color, 28);
+        this.addScreenShake(0.08, 3);
+      }
+      this.spawnEffect(p.tx, p.ty, 'hit', p.color, 22);
+      return false;
     });
 
     this.damageNumbers = this.damageNumbers.filter((d) => {
@@ -489,6 +828,21 @@ export class BattleManager {
 
     drawBattlefield(ctx, this.width, this.height);
 
+    // 敌人技能预警：铺在地面上，压在单位之下
+    for (const t of this.enemyTelegraphs) {
+      if (!t.enemy.isAlive) continue;
+      drawEnemyTelegraph(ctx, {
+        x1: t.enemy.pos.x,
+        y1: t.enemy.pos.y - 6,
+        x2: t.x,
+        y2: t.y,
+        kind: t.skill.kind,
+        radius: t.skill.radius,
+        progress: Math.min(1, t.age / t.duration),
+        color: t.color,
+      });
+    }
+
     // 单位（按 y 排序，实现前后遮挡）
     const units: BattleUnit[] = [this.player, ...this.enemies].sort(
       (a, b) => a.pos.y - b.pos.y
@@ -510,6 +864,32 @@ export class BattleManager {
     // 命中特效
     for (const e of this.hitEffects) {
       drawHitEffect(ctx, e);
+    }
+
+    // 敌方飞行道具
+    for (const p of this.enemyProjectiles) {
+      drawEnemyProjectile(ctx, {
+        x: p.x,
+        y: p.y,
+        dirX: p.dirX,
+        dirY: p.dirY,
+        effect: p.effect,
+        color: p.color,
+        radius: p.radius,
+      });
+    }
+
+    // 技能名浮牌（让玩家看出正在蓄力的是哪一招）
+    for (const t of this.enemyTelegraphs) {
+      if (!t.enemy.isAlive) continue;
+      drawEnemySkillCallout(
+        ctx,
+        t.enemy.pos.x,
+        t.enemy.pos.y - t.enemy.radius - 62,
+        t.skill.name,
+        t.color,
+        Math.min(1, t.age / t.duration)
+      );
     }
 
     // 伤害数字

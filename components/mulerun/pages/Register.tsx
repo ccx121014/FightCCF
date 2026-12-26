@@ -4,6 +4,9 @@ import { useAuthStore } from '@/stores/authStore';
 import { StickAvatar } from '@/components/StickAvatar';
 import { APP_CONFIG } from '@shared/constants';
 
+// Better Auth 默认要求密码至少 8 位
+const MIN_PASSWORD_LENGTH = 8;
+
 export default function Register() {
   const navigate = useNavigate();
   const register = useAuthStore((s) => s.register);
@@ -25,8 +28,8 @@ export default function Register() {
       setLocalError(`用户名至少 ${APP_CONFIG.minUsernameLength} 位`);
       return;
     }
-    if (password.length < APP_CONFIG.minPasswordLength) {
-      setLocalError(`密码至少 ${APP_CONFIG.minPasswordLength} 位`);
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setLocalError(`密码至少 ${MIN_PASSWORD_LENGTH} 位`);
       return;
     }
 
@@ -64,7 +67,7 @@ export default function Register() {
           </div>
           <div>
             <label style={labelStyle}>密码</label>
-            <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder={`至少 ${APP_CONFIG.minPasswordLength} 位`} style={inputStyle} />
+            <input type="password" required minLength={MIN_PASSWORD_LENGTH} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={`至少 ${MIN_PASSWORD_LENGTH} 位`} style={inputStyle} />
           </div>
 
           {(localError || error) && (

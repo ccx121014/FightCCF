@@ -24,8 +24,8 @@ export function AuthForm({ mode }: { mode: 'sign-in' | 'sign-up' }) {
       if (result.error) setError(result.error.message ?? (isSignUp ? '注册失败，请稍后重试' : '登录失败，请检查账号密码'))
       else {
         if (isSignUp) {
-          const profileResponse = await fetch('/api/game/profile', { cache: 'no-store' })
-          if (!profileResponse.ok) throw new Error('GAME_PROFILE_INIT_FAILED')
+          const stateResponse = await fetch('/api/game/state', { cache: 'no-store' })
+          if (!stateResponse.ok) throw new Error('GAME_STATE_INIT_FAILED')
         }
         router.push('/'); router.refresh()
       }

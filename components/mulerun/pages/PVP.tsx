@@ -5,6 +5,7 @@ import { useCharacterStore } from '@/stores/characterStore';
 import { getCharacter, CHARACTERS } from '@/data/characters';
 import { getRankByRating, RANK_ORDER, RANKS, RANK_RULES } from '@shared/constants';
 import type { PVPMode } from '@shared/types';
+import type { GameSnapshot } from '@/lib/fightccf/game-state';
 import { StickAvatar } from '@/components/StickAvatar';
 import { PVPService } from '@/services/pvpService';
 import { isOfflineMode } from '@/services/api';
@@ -21,7 +22,6 @@ interface OpponentInfo {
 export default function PVP() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
-  const addCurrency = useAuthStore((s) => s.addCurrency);
   const selectedId = useCharacterStore((s) => s.selectedId);
   const selected = getCharacter(selectedId);
 
@@ -128,7 +128,7 @@ export default function PVP() {
 
     // 在线模式：尝试真实 WebSocket 匹配
     if (!isOfflineMode && user) {
-      const svc = new PVPService(useAuthStore.getState().token ?? '');
+      const svc = new PVPService('');
       serviceRef.current = svc;
       svc.connect()
         .then(() => {
@@ -204,14 +204,14 @@ export default function PVP() {
   async function finishBattle(win: boolean) {
     if (phase !== 'battle' || !opponent) return;
     const higher = opponent.rating > rating ? RANK_RULES.higherRankBonus : 0;
-    const ratingChange = win ? RANK_RULES.winBase + higher : mode === 'ranked' ? RANK_RULES.loseBase : 0;
-    if (mode === 'ranked') setRating((r) => Math.max(0, r + ratingChange));
-    if (win) addCurrency({ honorPoints: 30, gold: 100 });
-    const response = await fetch('/api/game/pvp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ victory: win, mode, ratingChange, combo: battleCombo, score: Math.min(100, (win ? 55 : 20) + battleCombo * 4 + Math.round(battleTime / 6)) }) }).catch(() => null);
-    if (response?.ok && mode === 'ranked') {
-      const data = await response.json() as { ratingChange?: number };
-      const serverRatingChange = data.ratingChange;
-      if (typeof serverRatingChange === 'number') setRating((r) => Math.max(0, r - ratingChange + serverRatingChange));
+    let ratingChange = win ? RANK_RULES.winBase + higher : mode === 'ranked' ? RANK_RULES.loseBase : 0;
+    const response = await fetch('/api/game/pvp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ victory: win, mode, combo: battleCombo, score: Math.min(100, (win ? 55 : 20) + battleCombo * 4 + Math.round(battleTime / 6)) }) }).catch(() => null);
+    if (response?.ok) {
+      const data = await response.json() as { ratingChange?: number; snapshot?: GameSnapshot };
+      if (data.snapshot) { useAuthStore.getState().applySnapshot(data.snapshot); }
+      if (typeof data.ratingChange === 'number') ratingChange = data.ratingChange;
+      if (typeof data.snapshot?.pvp?.rating === 'number') setRating(data.snapshot.pvp.rating);
+      else if (mode === 'ranked') setRating((r) => Math.max(0, r + ratingChange));
     }
     setMatchResult({ win, ratingChange });
     setPhase('result');

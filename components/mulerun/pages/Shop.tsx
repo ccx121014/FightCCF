@@ -1,39 +1,28 @@
 import { useState } from 'react';
 import { SHOP_PRODUCTS } from '@/data/shop';
 import { useAuthStore } from '@/stores/authStore';
+import { useShopStore } from '@/stores/shopStore';
+import { buyShopProduct } from '@/services/gameActions';
 import { RARITIES } from '@shared/constants';
 import type { ShopProduct } from '@shared/types';
 
 export default function Shop() {
   const user = useAuthStore((s) => s.user);
-  const spend = useAuthStore((s) => s.spendCurrency);
-  const addCurrency = useAuthStore((s) => s.addCurrency);
+  const purchased = useShopStore((s) => s.purchased);
   const [toast, setToast] = useState<string | null>(null);
-  const [purchased, setPurchased] = useState<Record<string, number>>({});
+  const [pendingId, setPendingId] = useState<string | null>(null);
 
-  function buy(product: ShopProduct) {
-    const gold = Math.round(product.costGold * (1 - (product.discount ?? 0)));
-    const diamond = Math.round(product.costDiamond * (1 - (product.discount ?? 0)));
-    const honor = product.costHonor ?? 0;
-
-    if (product.limitPerUser && (purchased[product.id] ?? 0) >= product.limitPerUser) {
-      showToast('已达购买上限');
-      return;
+  async function buy(product: ShopProduct) {
+    if (pendingId) return;
+    setPendingId(product.id);
+    try {
+      const result = await buyShopProduct(product.id);
+      showToast(`成功购买 ${result.name}!`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '购买失败，请稍后重试');
+    } finally {
+      setPendingId(null);
     }
-
-    const ok = spend({ gold, diamond, honorPoints: honor });
-    if (!ok) {
-      showToast('资源不足');
-      return;
-    }
-
-    // 应用物品效果（简化：货币直接到账）
-    const effect = product.itemId;
-    if (effect === 'gold_pouch') addCurrency({ gold: 300 });
-    if (effect === 'diamond_pack_s') addCurrency({ diamond: 300 });
-
-    setPurchased((p) => ({ ...p, [product.id]: (p[product.id] ?? 0) + 1 }));
-    showToast(`成功购买 ${product.name}!`);
   }
 
   function showToast(msg: string) {
@@ -85,10 +74,10 @@ export default function Shop() {
               <button
                 className="btn btn-primary"
                 style={{ width: '100%', height: 36, fontSize: 13 }}
-                disabled={soldOut}
-                onClick={() => buy(product)}
+                disabled={soldOut || pendingId === product.id}
+                onClick={() => void buy(product)}
               >
-                {soldOut ? '已售罄' : priceLabel}
+                {soldOut ? '已售罄' : pendingId === product.id ? '购买中...' : priceLabel}
               </button>
               {product.limitPerUser && (
                 <div style={{ fontSize: 10, color: 'var(--text-mute)', marginTop: 4 }}>

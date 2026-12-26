@@ -4,6 +4,7 @@ import { useCharacterStore } from '@/stores/characterStore';
 import { useLevelStore } from '@/stores/levelStore';
 import { useAchievementStore } from '@/stores/achievementStore';
 import { ACHIEVEMENTS, computeAchievementProgress } from '@/data/achievements';
+import { claimAchievement } from '@/services/gameActions';
 import type { Achievement, AchievementCategory, Reward } from '@shared/types';
 
 const CATEGORIES: { id: AchievementCategory | 'all'; name: string; icon: string }[] = [
@@ -25,15 +26,13 @@ function rewardLabel(reward: Reward): string {
 
 export default function Achievements() {
   const user = useAuthStore((s) => s.user);
-  const addCurrency = useAuthStore((s) => s.addCurrency);
-  const addExp = useAuthStore((s) => s.addExp);
   const owned = useCharacterStore((s) => s.owned);
   const totalStars = useLevelStore((s) => s.totalStars());
   const claimed = useAchievementStore((s) => s.claimed);
-  const claim = useAchievementStore((s) => s.claim);
 
   const [filter, setFilter] = useState<AchievementCategory | 'all'>('all');
   const [toast, setToast] = useState<string | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
 
   const progressInput = {
     totalBattles: user?.stats.totalBattles ?? 0,
@@ -56,14 +55,18 @@ export default function Achievements() {
   const completedCount = withProgress.filter((w) => w.completed).length;
   const shown = filter === 'all' ? withProgress : withProgress.filter((w) => w.ach.category === filter);
 
-  function handleClaim(a: Achievement) {
-    if (claimed[a.id]) return;
-    claim(a.id);
-    const { gold, diamond, honorPoints, exp } = a.reward;
-    if (gold || diamond || honorPoints) addCurrency({ gold, diamond, honorPoints });
-    if (exp) addExp(exp);
-    setToast(`领取成功：${rewardLabel(a.reward)}`);
-    setTimeout(() => setToast(null), 1800);
+  async function handleClaim(a: Achievement) {
+    if (claimed[a.id] || pendingId) return;
+    setPendingId(a.id);
+    try {
+      const result = await claimAchievement(a.id);
+      setToast(`领取成功：${rewardLabel(result.reward)}`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : '领取失败，请稍后重试');
+    } finally {
+      setPendingId(null);
+      setTimeout(() => setToast(null), 1800);
+    }
   }
 
   return (
@@ -154,8 +157,8 @@ export default function Achievements() {
               <button
                 className={completed && !isClaimed ? 'btn btn-primary' : 'btn btn-ghost'}
                 style={{ flexShrink: 0, height: 34, fontSize: 12, minWidth: 62 }}
-                disabled={!completed || isClaimed}
-                onClick={() => handleClaim(ach)}
+                disabled={!completed || isClaimed || pendingId === ach.id}
+                onClick={() => void handleClaim(ach)}
               >
                 {isClaimed ? '已领取' : completed ? '领取' : '未完成'}
               </button>

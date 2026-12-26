@@ -1,7 +1,8 @@
 // API 基础封装：统一注入 token 与 x-user-id，处理错误
 import type { APIResponse } from '@shared/types';
 
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined) || '';
+const viteEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+const API_URL = viteEnv?.VITE_API_URL || '';
 
 function getToken(): string | null {
   try {

@@ -10,7 +10,7 @@ import { getCharacter } from '@/data/characters';
 import { getProfile } from '@/game/skills/attackProfiles';
 import { useCharacterStore } from '@/stores/characterStore';
 import { useLevelStore } from '@/stores/levelStore';
-import { useAuthStore } from '@/stores/authStore';
+import { submitBattleResult } from '@/services/gameActions';
 import type { BattleRating, Level } from '@shared/types';
 
 interface ResultData {
@@ -50,11 +50,7 @@ function BattleSession({ level }: { level: Level }) {
 
   const selectedId = useCharacterStore((s) => s.selectedId);
   const ownedChars = useCharacterStore((s) => s.owned);
-  const saveResult = useLevelStore((s) => s.saveResult);
   const getProgress = useLevelStore((s) => s.getProgress);
-  const addCurrency = useAuthStore((s) => s.addCurrency);
-  const addExp = useAuthStore((s) => s.addExp);
-  const recordBattle = useAuthStore((s) => s.recordBattle);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -65,6 +61,7 @@ function BattleSession({ level }: { level: Level }) {
 
   const [hud, setHud] = useState<HUDState | null>(null);
   const [result, setResult] = useState<ResultData | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState(3);
   const [started, setStarted] = useState(false);
   const [battleKey, setBattleKey] = useState(0);
@@ -160,19 +157,34 @@ function BattleSession({ level }: { level: Level }) {
       const prev = getProgress(level.id);
       const isNewRecord = victory && rating !== 'C' && (!prev || timeUsed < prev.bestTime);
 
-      // 保存进度与账号变更
-      saveResult(level.id, rating, timeUsed, victory);
-      recordBattle(victory, maxCombo, totalDamage);
-      if (gold || exp) {
-        addCurrency({ gold });
-        addExp(exp);
-      }
-
       if (isMountedRef.current) {
+        setSyncError(null);
         setResult({ victory, rating, timeUsed, maxCombo, totalDamage, gold, exp, isNewRecord, hpRatio, scoreBreakdown });
       }
+
+      // 结算交给服务端校验并落库，再用返回的权威状态刷新前端
+      submitBattleResult({ levelId: level.id, victory, rating, timeUsed, maxCombo, totalDamage })
+        .then((settlement) => {
+          if (!isMountedRef.current) return;
+          setResult((current) =>
+            current
+              ? {
+                  ...current,
+                  rating: settlement.rating,
+                  gold: settlement.gold,
+                  exp: settlement.exp,
+                  isNewRecord: settlement.isNewRecord,
+                }
+              : current
+          );
+        })
+        .catch((error) => {
+          if (!isMountedRef.current) return;
+          console.error('[v0] battle result sync failed', error);
+          setSyncError(error instanceof Error ? error.message : '战斗进度保存失败，请检查网络后重试');
+        });
     },
-    [level, getProgress, saveResult, recordBattle, addCurrency, addExp]
+    [level, getProgress]
   );
 
   // 初始化引擎
@@ -265,6 +277,7 @@ function BattleSession({ level }: { level: Level }) {
 
   const handleRetry = useCallback(() => {
     setResult(null);
+    setSyncError(null);
     setHud(null);
     setStarted(false);
     setCountdown(3);
@@ -360,6 +373,29 @@ function BattleSession({ level }: { level: Level }) {
       )}
 
       {/* 结算 */}
+      {result && syncError && (
+        <div
+          role="alert"
+          style={{
+            position: 'fixed',
+            top: 16,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 90,
+            maxWidth: '90vw',
+            padding: '10px 18px',
+            borderRadius: 999,
+            background: 'var(--bg-elev)',
+            border: '1px solid var(--danger)',
+            color: 'var(--danger)',
+            fontWeight: 700,
+            fontSize: 13,
+            boxShadow: 'var(--shadow)',
+          }}
+        >
+          {syncError}
+        </div>
+      )}
       {result && (
         <BattleResult
           victory={result.victory}

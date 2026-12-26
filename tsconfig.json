@@ -36,5 +36,5 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules", "components/App.tsx", "lib/fightccf/game.ts"]
+  "exclude": ["node_modules", "components/App.tsx", "components/MuleRunShell.tsx", "components/pages", "components/fightccf-reference", "lib/fightccf/game.ts"]
 }

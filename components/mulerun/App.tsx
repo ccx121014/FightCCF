@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { useAuthStore } from './stores/authStore';
-import { useCharacterStore } from './stores/characterStore';
 
 import Home from './pages/Home';
 import Login from './pages/Login';
@@ -42,16 +41,22 @@ function BattleLoading() {
 
 export default function App() {
   const checkAuth = useAuthStore((s) => s.checkAuth);
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
-  const initCharacters = useCharacterStore((s) => s.init);
+  const isHydrating = useAuthStore((s) => s.isHydrating);
 
   useEffect(() => {
-    checkAuth();
+    void checkAuth();
   }, [checkAuth]);
 
-  useEffect(() => {
-    if (isAuthenticated) initCharacters();
-  }, [isAuthenticated, initCharacters]);
+  if (isHydrating) {
+    return (
+      <div className="center-screen">
+        <div style={{ textAlign: 'center' }}>
+          <div className="loading-spinner" style={{ margin: '0 auto 16px' }} />
+          <p style={{ color: 'var(--text-dim)' }}>正在同步游戏进度...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <Routes>
