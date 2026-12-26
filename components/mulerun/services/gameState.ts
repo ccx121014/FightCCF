@@ -14,7 +14,9 @@ export type GameActionInput =
   | { action: 'gacha_pull'; poolId: string; count: 1 | 10 }
   | { action: 'select_character'; characterId: string }
   | { action: 'buy_product'; productId: string }
-  | { action: 'claim_achievement'; achievementId: string };
+  | { action: 'claim_achievement'; achievementId: string }
+  | { action: 'daily_check_in' }
+  | { action: 'claim_daily_mission'; missionId: string };
 
 export class GameRequestError extends Error {
   code?: string;

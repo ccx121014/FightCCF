@@ -5,6 +5,8 @@ import { getCharacter } from '@/data/characters'
 import {
   GameError,
   claimAchievement,
+  claimDailyCheckIn,
+  claimDailyMission,
   buyShopProduct,
   createInitialState,
   normalizeState,
@@ -14,7 +16,9 @@ import {
   settlePvpReward,
   type BattleResultInput,
   type BattleSettlement,
+  type CheckInClaimResult,
   type ClaimResult,
+  type DailyMissionClaimResult,
   type GameSnapshot,
   type GameState,
   type GachaPullResult,
@@ -39,6 +43,8 @@ export type GameActionPayload =
   | { action: 'select_character'; characterId: string }
   | { action: 'buy_product'; productId: string }
   | { action: 'claim_achievement'; achievementId: string }
+  | { action: 'daily_check_in' }
+  | { action: 'claim_daily_mission'; missionId: string }
 
 async function ensureStateRow(tx: Tx, userId: string): Promise<boolean> {
   const existing = await tx.select({ userId: gameStates.userId }).from(gameStates).where(eq(gameStates.userId, userId)).limit(1)
@@ -133,7 +139,14 @@ export async function executeGameAction(
 ): Promise<{ snapshot: GameSnapshot; result: unknown }> {
   return db.transaction(async (tx) => {
     const { state } = await lockGameState(tx, user.id)
-    let result: BattleSettlement | GachaPullResult | ClaimResult | PurchaseResult | { characterId: string }
+    let result:
+      | BattleSettlement
+      | GachaPullResult
+      | ClaimResult
+      | PurchaseResult
+      | CheckInClaimResult
+      | DailyMissionClaimResult
+      | { characterId: string }
 
     switch (payload.action) {
       case 'battle_result': {
@@ -163,6 +176,12 @@ export async function executeGameAction(
         result = claimAchievement(state, payload.achievementId, pvp.rating)
         break
       }
+      case 'daily_check_in':
+        result = claimDailyCheckIn(state)
+        break
+      case 'claim_daily_mission':
+        result = claimDailyMission(state, payload.missionId)
+        break
       default:
         throw new GameError('UNKNOWN_ACTION', '未知操作')
     }

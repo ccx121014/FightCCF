@@ -27,6 +27,8 @@ const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('select_character'), characterId: z.string().min(1).max(64) }),
   z.object({ action: z.literal('buy_product'), productId: z.string().min(1).max(64) }),
   z.object({ action: z.literal('claim_achievement'), achievementId: z.string().min(1).max(64) }),
+  z.object({ action: z.literal('daily_check_in') }),
+  z.object({ action: z.literal('claim_daily_mission'), missionId: z.string().min(1).max(64) }),
 ])
 
 async function getSessionUser(): Promise<SessionUser | null> {

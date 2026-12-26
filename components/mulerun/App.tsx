@@ -15,6 +15,7 @@ import PVP from './pages/PVP';
 import LevelsPage from './pages/Levels';
 import Achievements from './pages/Achievements';
 import Leaderboard from './pages/Leaderboard';
+import Daily from './pages/Daily';
 
 // 战斗页懒加载
 const Battle = lazy(() => import('./pages/Battle'));
@@ -94,6 +95,7 @@ export default function App() {
         <Route path="profile" element={<Profile />} />
         <Route path="achievements" element={<Achievements />} />
         <Route path="leaderboard" element={<Leaderboard />} />
+        <Route path="daily" element={<Daily />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

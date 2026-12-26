@@ -2,21 +2,39 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { useCharacterStore } from '@/stores/characterStore';
-import { getCharacter, CHARACTERS } from '@/data/characters';
-import { getRankByRating, RANK_ORDER, RANKS, RANK_RULES } from '@shared/constants';
+import { getCharacter } from '@/data/characters';
+import { getRankByRating, RANK_ORDER, RANKS } from '@shared/constants';
 import type { PVPMode } from '@shared/types';
 import type { GameSnapshot } from '@/lib/fightccf/game-state';
 import { StickAvatar } from '@/components/StickAvatar';
-import { PVPService } from '@/services/pvpService';
-import { isOfflineMode } from '@/services/api';
 import { PvpArena } from '@/components/mulerun/PvpArena';
 
 type Phase = 'lobby' | 'queue' | 'matched' | 'battle' | 'result';
 
 interface OpponentInfo {
+  id: string;
   name: string;
   rating: number;
-  characterId: string;
+  characterId: string | null;
+}
+
+interface MatchInfo {
+  id: string;
+  status: string;
+  playerOneId: string;
+  playerTwoId: string | null;
+  mode?: string;
+  playerOneCharacter?: string | null;
+  playerTwoCharacter?: string | null;
+}
+
+interface QueueResponse {
+  status: 'queued' | 'matched' | 'idle';
+  match?: MatchInfo;
+  opponent?: OpponentInfo | null;
+  myRole?: 'one' | 'two';
+  waitingCount?: number;
+  error?: string;
 }
 
 export default function PVP() {
@@ -28,12 +46,15 @@ export default function PVP() {
   const [phase, setPhase] = useState<Phase>('lobby');
   const [mode, setMode] = useState<PVPMode>('ranked');
   const [queueTime, setQueueTime] = useState(0);
+  const [queueCount, setQueueCount] = useState(0);
+  const [lobbyMessage, setLobbyMessage] = useState('');
   const [opponent, setOpponent] = useState<OpponentInfo | null>(null);
+  const [matchId, setMatchId] = useState<string | null>(null);
+  const [myRole, setMyRole] = useState<'one' | 'two'>('one');
+  const [readyState, setReadyState] = useState<'idle' | 'ready'>('idle');
+  const [matchNotice, setMatchNotice] = useState('');
   const [matchResult, setMatchResult] = useState<{ win: boolean; ratingChange: number } | null>(null);
   const [rating, setRating] = useState(user?.pvpRating ?? 1200);
-  const [battleHp, setBattleHp] = useState({ mine: 100, opponent: 100 });
-  const [battleTime, setBattleTime] = useState(90);
-  const [battleCombo, setBattleCombo] = useState(0);
   const [leaderboard, setLeaderboard] = useState<Array<{ username: string; rating: number; wins: number }>>([]);
   const [seasonStats, setSeasonStats] = useState({ wins: 0, losses: 0, nextReward: '赛季参与奖励', progress: 0, nextMilestone: '再赢 10 场领取参与奖励' });
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -45,9 +66,13 @@ export default function PVP() {
   const [pendingInvites, setPendingInvites] = useState<Array<{ id: string; inviteCode: string; expiresAt: string; matchId: string }>>([]);
   const [inviteAction, setInviteAction] = useState<string | null>(null);
 
-  const serviceRef = useRef<PVPService | null>(null);
   const queueTimerRef = useRef<number>(0);
-  const matchTimerRef = useRef<number>(0);
+  const queuePollRef = useRef<number>(0);
+  const matchedPollRef = useRef<number>(0);
+  const hostingPollRef = useRef<number>(0);
+  const queueJoiningRef = useRef(false);
+  const queuePollingRef = useRef(false);
+  const settlingRef = useRef(false);
 
   const rank = getRankByRating(rating);
 
@@ -82,130 +107,249 @@ export default function PVP() {
   }, []);
 
   useEffect(() => {
-    if (phase !== 'battle') return;
-    const timer = window.setInterval(() => setBattleTime((t) => Math.max(0, t - 1)), 1000);
-    return () => clearInterval(timer);
-  }, [phase]);
-
-  useEffect(() => {
-    if (phase === 'battle' && battleTime === 0) finishBattle(false);
-  }, [battleTime, phase]);
-
-  useEffect(() => {
     return () => {
       clearInterval(queueTimerRef.current);
-      clearTimeout(matchTimerRef.current);
-      serviceRef.current?.disconnect();
+      clearInterval(queuePollRef.current);
+      clearInterval(matchedPollRef.current);
+      clearInterval(hostingPollRef.current);
+      if (queueJoiningRef.current) {
+        void fetch('/api/pvp/queue', { method: 'DELETE', keepalive: true }).catch(() => undefined);
+      }
     };
   }, []);
 
   async function createInviteRoom() {
+    if (!user) return;
     setInviteLoading(true); setInviteMessage('');
+    clearInterval(hostingPollRef.current);
     try {
-      const response = await fetch('/api/pvp/invites', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ intent: 'create' }) });
-      const data = await response.json() as { invite?: { inviteCode: string }; error?: string };
-      if (!response.ok || !data.invite) throw new Error(data.error ?? '创建房间失败');
-      setInviteCode(data.invite.inviteCode); setInviteMessage('房间已创建，邀请码 30 分钟内有效');
+      const response = await fetch('/api/pvp/invites', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ intent: 'create', mode, characterId: selectedId }) });
+      const data = await response.json() as { invite?: { inviteCode: string }; match?: MatchInfo; error?: string };
+      if (!response.ok || !data.invite || !data.match) throw new Error(data.error ?? '创建房间失败');
+      setInviteCode(data.invite.inviteCode);
+      setInviteMessage('房间已创建，等待好友使用邀请码加入…');
+      const roomMatchId = data.match.id;
+      hostingPollRef.current = window.setInterval(async () => {
+        try {
+          const matchResponse = await fetch(`/api/pvp/matches?matchId=${encodeURIComponent(roomMatchId)}`, { cache: 'no-store' });
+          if (!matchResponse.ok) return;
+          const matchData = await matchResponse.json() as { match?: MatchInfo; opponent?: OpponentInfo | null };
+          if (matchData.match && matchData.match.playerTwoId && matchData.match.status !== 'waiting') {
+            setInviteMessage('好友已加入房间');
+            onMatched(matchData.match, matchData.opponent ?? null, 'one');
+          }
+        } catch { /* 继续等待好友加入 */ }
+      }, 1500);
     } catch (error) { setInviteMessage(error instanceof Error ? error.message : '创建房间失败'); }
     finally { setInviteLoading(false); }
   }
 
-  async function joinInviteRoom() {
-    setInviteLoading(true); setInviteMessage('');
+  async function joinInviteRoomByCode(code: string): Promise<boolean> {
     try {
-      const response = await fetch('/api/pvp/invites', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ intent: 'join', inviteCode }) });
-      const data = await response.json() as { match?: { id: string }; error?: string };
+      const response = await fetch('/api/pvp/invites', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ intent: 'join', inviteCode: code, characterId: selectedId }) });
+      const data = await response.json() as { match?: MatchInfo; error?: string };
       if (!response.ok || !data.match) throw new Error(data.error ?? '加入房间失败');
-      setInviteMessage('已加入房间，可以开始对战'); setOpponent({ name: '好友房间对手', rating, characterId: selectedId }); setPhase('matched');
-    } catch (error) { setInviteMessage(error instanceof Error ? error.message : '加入房间失败'); }
-    finally { setInviteLoading(false); }
-  }
-
-  function startQueue() {
-    setPhase('queue');
-    setQueueTime(0);
-    queueTimerRef.current = window.setInterval(() => setQueueTime((t) => t + 1), 1000);
-
-    // 在线模式：尝试真实 WebSocket 匹配
-    if (!isOfflineMode && user) {
-      const svc = new PVPService('');
-      serviceRef.current = svc;
-      svc.connect()
-        .then(() => {
-          svc.joinQueue(user.id, user.username, rating, mode, selectedId);
-        })
-        .catch(() => {
-          // 连接失败退回本地模拟
-          simulateMatch();
-        });
-      svc.on((msg) => {
-        if (msg.type === 'match_start') {
-          const p = msg.payload as { opponent: OpponentInfo };
-          onMatched(p.opponent);
-        }
-      });
-      // 超时保护：3-5 秒无匹配则本地模拟
-      matchTimerRef.current = window.setTimeout(simulateMatch, 4000);
-    } else {
-      // 离线：模拟匹配
-      const delay = 1500 + Math.random() * 2000;
-      matchTimerRef.current = window.setTimeout(simulateMatch, delay);
+      await loadMatchedMatch(data.match.id, 'two');
+      return true;
+    } catch (error) {
+      setInviteMessage(error instanceof Error ? error.message : '加入房间失败');
+      return false;
     }
   }
 
-  function simulateMatch() {
-    clearTimeout(matchTimerRef.current);
-    // 生成一个 rating 相近的 AI 对手
-    const range = rank.matchRange;
-    const oppRating = Math.max(0, rating + Math.round((Math.random() - 0.5) * range * 2));
-    const oppChar = CHARACTERS[Math.floor(Math.random() * CHARACTERS.length)];
-    const names = ['AlgoMaster', '常数优���', 'DP_God', '打表选手', '暴力出奇迹', '卡常怪', 'OI退役选手', 'ACMer'];
-    onMatched({
-      name: names[Math.floor(Math.random() * names.length)] + Math.floor(Math.random() * 99),
-      rating: oppRating,
-      characterId: oppChar.id,
-    });
+  async function joinInviteRoom() {
+    const code = inviteCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{8}$/.test(code)) { setInviteMessage('请输入 8 位邀请码'); return; }
+    setInviteLoading(true); setInviteMessage('');
+    const joined = await joinInviteRoomByCode(code);
+    if (joined) setInviteMessage('已加入房间，等待双方准备');
+    setInviteLoading(false);
   }
 
-  function onMatched(opp: OpponentInfo) {
+  async function acceptInvite(inviteId: string, code: string) {
+    setInviteAction(inviteId);
+    setInviteMessage('正在加入房间…');
+    const joined = await joinInviteRoomByCode(code);
+    if (joined) {
+      setPendingInvites((current) => current.filter((item) => item.id !== inviteId));
+      setInviteMessage('已接受邀请，等待双方准备');
+    }
+    setInviteAction(null);
+  }
+
+  async function loadMatchedMatch(id: string, role: 'one' | 'two') {
+    const response = await fetch(`/api/pvp/matches?matchId=${encodeURIComponent(id)}`, { cache: 'no-store' });
+    const data = await response.json().catch(() => ({})) as { match?: MatchInfo; opponent?: OpponentInfo | null };
+    if (!response.ok || !data.match) throw new Error('对局信息加载失败');
+    onMatched(data.match, data.opponent ?? null, role);
+  }
+
+  function stopQueueTimers() {
     clearInterval(queueTimerRef.current);
-    setOpponent(opp);
+    clearInterval(queuePollRef.current);
+    queueTimerRef.current = 0;
+    queuePollRef.current = 0;
+  }
+
+  function opponentFromMatch(match: MatchInfo, opp?: OpponentInfo | null, role?: 'one' | 'two'): OpponentInfo {
+    if (opp) return opp;
+    const otherCharacter = role === 'one' ? match.playerTwoCharacter : match.playerOneCharacter;
+    return { id: '', name: '真人对手', rating, characterId: otherCharacter ?? null };
+  }
+
+  async function startQueue() {
+    if (!user) return;
+    stopQueueTimers();
+    clearInterval(matchedPollRef.current);
+    clearInterval(hostingPollRef.current);
+    setPhase('queue');
+    setQueueTime(0);
+    setQueueCount(0);
+    setLobbyMessage('');
+    setReadyState('idle');
+    setMatchNotice('');
+    setMatchId(null);
+    setOpponent(null);
+    setMatchResult(null);
+    queueTimerRef.current = window.setInterval(() => setQueueTime((t) => t + 1), 1000);
+    await joinQueueRequest(true);
+  }
+
+  async function joinQueueRequest(allowRetry: boolean) {
+    queueJoiningRef.current = true;
+    try {
+      const response = await fetch('/api/pvp/queue', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode, characterId: selectedId }),
+      });
+      const data = await response.json().catch(() => ({})) as QueueResponse;
+      if (!response.ok) throw new Error(data.error ?? '匹配请求失败');
+      if (data.status === 'matched' && data.match) {
+        onMatched(data.match, opponentFromMatch(data.match, data.opponent, data.myRole), data.myRole ?? 'one');
+        return;
+      }
+      setQueueCount(data.waitingCount ?? 0);
+      if (!queuePollRef.current) {
+        queuePollRef.current = window.setInterval(() => { void pollQueue(allowRetry); }, 1000);
+      }
+    } catch (error) {
+      queueJoiningRef.current = false;
+      stopQueueTimers();
+      setPhase('lobby');
+      setLobbyMessage(error instanceof Error ? error.message : '匹配服务暂时不可用，请稍后重试');
+    }
+  }
+
+  async function pollQueue(allowRetry: boolean) {
+    if (queuePollingRef.current) return;
+    queuePollingRef.current = true;
+    try {
+      const response = await fetch('/api/pvp/queue', { cache: 'no-store' });
+      const data = await response.json().catch(() => ({})) as QueueResponse;
+      if (!response.ok) throw new Error(data.error ?? '匹配状态获取失败');
+      if (data.status === 'matched' && data.match) {
+        onMatched(data.match, opponentFromMatch(data.match, data.opponent, data.myRole), data.myRole ?? 'one');
+        return;
+      }
+      if (data.status === 'queued') {
+        setQueueCount(data.waitingCount ?? 0);
+        return;
+      }
+      if (allowRetry) {
+        await joinQueueRequest(false);
+        return;
+      }
+      stopQueueTimers();
+      queueJoiningRef.current = false;
+      setPhase('lobby');
+      setLobbyMessage('排队已失效，请重新开始匹配');
+    } catch {
+      // 网络抖动时保持排队界面，下一轮轮询继续尝试
+    } finally {
+      queuePollingRef.current = false;
+    }
+  }
+
+  function onMatched(match: MatchInfo, opp: OpponentInfo | null, role: 'one' | 'two') {
+    stopQueueTimers();
+    clearInterval(hostingPollRef.current);
+    hostingPollRef.current = 0;
+    queueJoiningRef.current = false;
+    setMatchId(match.id);
+    setMyRole(role);
+    setOpponent(opp ?? opponentFromMatch(match, null, role));
+    if (match.mode === 'ranked' || match.mode === 'casual') setMode(match.mode);
+    setReadyState('idle');
+    setMatchNotice('');
     setPhase('matched');
+    watchMatchStart(match.id);
+  }
+
+  function watchMatchStart(id: string) {
+    clearInterval(matchedPollRef.current);
+    matchedPollRef.current = window.setInterval(async () => {
+      try {
+        const response = await fetch(`/api/pvp/matches?matchId=${encodeURIComponent(id)}`, { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json() as { match?: MatchInfo };
+        if (data.match?.status === 'active') enterBattle();
+        if (data.match?.status === 'finished') clearInterval(matchedPollRef.current);
+      } catch { /* 保持等待 */ }
+    }, 1200);
   }
 
   function cancelQueue() {
-    clearInterval(queueTimerRef.current);
-    clearTimeout(matchTimerRef.current);
-    serviceRef.current?.leaveQueue();
-    serviceRef.current?.disconnect();
-    serviceRef.current = null;
+    stopQueueTimers();
+    queueJoiningRef.current = false;
+    setPhase('lobby');
+    void fetch('/api/pvp/queue', { method: 'DELETE' }).catch(() => undefined);
+  }
+
+  async function readyForBattle() {
+    if (!matchId || !opponent) return;
+    setReadyState('ready');
+    setMatchNotice('');
+    try {
+      const response = await fetch('/api/pvp/matches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ matchId, action: 'ready' }) });
+      const data = await response.json().catch(() => ({})) as { match?: MatchInfo; error?: string };
+      if (!response.ok || !data.match) {
+        setReadyState('idle');
+        setMatchNotice(data.error ?? '准备失败，请重试');
+        return;
+      }
+      if (data.match.status === 'active') enterBattle();
+    } catch {
+      setReadyState('idle');
+      setMatchNotice('网络波动，请重试');
+    }
+  }
+
+  function leaveMatchedRoom() {
+    clearInterval(matchedPollRef.current);
+    matchedPollRef.current = 0;
+    setReadyState('idle');
+    setMatchNotice('');
+    setMatchId(null);
+    setOpponent(null);
     setPhase('lobby');
   }
 
-  function startBattle() {
-    setBattleHp({ mine: 100, opponent: 100 });
-    setBattleTime(90);
-    setBattleCombo(0);
+  function enterBattle() {
+    clearInterval(matchedPollRef.current);
+    matchedPollRef.current = 0;
+    settlingRef.current = false;
     setPhase('battle');
   }
 
-  async function performAttack(style: 'combo' | 'skill') {
-    if (!opponent || phase !== 'battle') return;
-    const damage = style === 'skill' ? 18 + Math.floor(Math.random() * 10) : 8 + Math.floor(Math.random() * 7);
-    const counter = 5 + Math.floor(Math.random() * 11);
-    const nextOpponent = Math.max(0, battleHp.opponent - damage);
-    const nextMine = Math.max(0, battleHp.mine - counter);
-    const nextCombo = style === 'combo' ? battleCombo + 1 : 0;
-    setBattleHp({ mine: nextMine, opponent: nextOpponent });
-    setBattleCombo(nextCombo);
-    if (nextOpponent === 0 || nextMine === 0) finishBattle(nextOpponent === 0);
-  }
-
-  async function finishBattle(win: boolean) {
-    if (phase !== 'battle' || !opponent) return;
-    const higher = opponent.rating > rating ? RANK_RULES.higherRankBonus : 0;
-    let ratingChange = win ? RANK_RULES.winBase + higher : mode === 'ranked' ? RANK_RULES.loseBase : 0;
-    const response = await fetch('/api/game/pvp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ victory: win, mode, combo: battleCombo, score: Math.min(100, (win ? 55 : 20) + battleCombo * 4 + Math.round(battleTime / 6)) }) }).catch(() => null);
+  async function finishBattle(result: { winnerId: string | null; myHp: number; opponentHp: number }) {
+    if (settlingRef.current) return;
+    settlingRef.current = true;
+    clearInterval(matchedPollRef.current);
+    const win = result.winnerId === user?.id;
+    let ratingChange = 0;
+    const score = Math.max(0, Math.min(100, Math.round((win ? 60 : 25) + result.myHp * 0.25)));
+    const response = await fetch('/api/game/pvp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ victory: win, mode, score }) }).catch(() => null);
     if (response?.ok) {
       const data = await response.json() as { ratingChange?: number; snapshot?: GameSnapshot };
       if (data.snapshot) { useAuthStore.getState().applySnapshot(data.snapshot); }
@@ -213,6 +357,7 @@ export default function PVP() {
       if (typeof data.snapshot?.pvp?.rating === 'number') setRating(data.snapshot.pvp.rating);
       else if (mode === 'ranked') setRating((r) => Math.max(0, r + ratingChange));
     }
+    setSeasonStats((stats) => ({ ...stats, wins: stats.wins + (win ? 1 : 0), losses: stats.losses + (win ? 0 : 1) }));
     setMatchResult({ win, ratingChange });
     setPhase('result');
   }
@@ -240,12 +385,12 @@ export default function PVP() {
 
       {phase === 'lobby' && (
         <>
-  {pendingInvites.length > 0 && <div className="panel" role="status" style={{ marginBottom: 14, padding: 14, borderColor: 'var(--accent)' }}><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}><strong>新的对局邀请</strong><span style={{ fontSize: 11, color: 'var(--text-mute)' }}>{pendingInvites.length} 条待处理</span></div>{pendingInvites.slice(0, 3).map((invite) => <div key={invite.id} style={{ display: 'flex', alignItems: 'center', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 8 }}><span style={{ flex: 1, fontSize: 12 }}>好友邀请你加入房间</span><button className="btn btn-primary" disabled={inviteAction === invite.id} onClick={async () => { setInviteAction(invite.id); setInviteMessage('正在加入房间…'); try { const response = await fetch('/api/pvp/invites', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ intent: 'join', inviteCode: invite.inviteCode }) }); const data = await response.json() as { match?: { id: string }; error?: string }; if (!response.ok || !data.match) throw new Error(data.error ?? '加入失败'); setInviteMessage('已接受邀请，正在进入对局'); setPendingInvites((current) => current.filter((item) => item.id !== invite.id)); setPhase('matched'); } catch (error) { setInviteMessage(error instanceof Error ? error.message : '加入失败'); } finally { setInviteAction(null); } }}>接受并加入</button></div>)}{inviteMessage && <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-dim)' }}>{inviteMessage}</div>}</div>}
+  {pendingInvites.length > 0 && <div className="panel" role="status" style={{ marginBottom: 14, padding: 14, borderColor: 'var(--accent)' }}><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}><strong>新的对局邀请</strong><span style={{ fontSize: 11, color: 'var(--text-mute)' }}>{pendingInvites.length} 条待处理</span></div>{pendingInvites.slice(0, 3).map((invite) => <div key={invite.id} style={{ display: 'flex', alignItems: 'center', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 8 }}><span style={{ flex: 1, fontSize: 12 }}>好友邀请你加入房间</span><button className="btn btn-primary" disabled={inviteAction === invite.id} onClick={() => void acceptInvite(invite.id, invite.inviteCode)}>接受并加入</button></div>)}{inviteMessage && <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-dim)' }}>{inviteMessage}</div>}</div>}
 
   {/* 模式选择 */}
   <div style={{ display: 'flex', gap: 12, marginBottom: 18 }}>
             <ModeButton active={mode === 'ranked'} onClick={() => setMode('ranked')} title="排位赛" desc="影响段位分" icon="⚔️" />
-            <ModeButton active={mode === 'casual'} onClick={() => setMode('casual')} title="休���赛" desc="轻松对战" icon="🎮" />
+            <ModeButton active={mode === 'casual'} onClick={() => setMode('casual')} title="休闲赛" desc="轻松对战" icon="🎮" />
           </div>
 
           {/* 出战角色 */}
@@ -261,6 +406,7 @@ export default function PVP() {
           <button className="btn btn-primary" style={{ width: '100%', height: 52, fontSize: 16 }} onClick={startQueue}>
             开始匹配
           </button>
+          {lobbyMessage && <div role="status" className="panel" style={{ marginTop: 10, padding: 10, fontSize: 12, color: 'var(--text-dim)' }}>{lobbyMessage}</div>}
 
           <RiskPanel />
 
@@ -307,32 +453,51 @@ export default function PVP() {
       {phase === 'queue' && (
         <div className="card" style={{ padding: 32, textAlign: 'center' }}>
           <div className="loading-spinner" style={{ margin: '0 auto 18px' }} />
-          <div style={{ fontSize: 18, fontWeight: 800 }}>正在匹配对手...</div>
+          <div style={{ fontSize: 18, fontWeight: 800 }}>正在匹配真人对手...</div>
           <div style={{ fontSize: 13, color: 'var(--text-dim)', marginTop: 6 }}>
-            {mode === 'ranked' ? '排位赛' : '休���赛'} · 已等待 {queueTime}s
+            {mode === 'ranked' ? '排位赛' : '休闲赛'} · 已等待 {queueTime}s{queueCount > 0 ? ` · 另有 ${queueCount} 人排队` : ''}
           </div>
+          {queueTime >= 15 && (
+            <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 10, lineHeight: 1.6 }}>
+              暂时没有其他玩家在排队，会继续等待真实玩家，不会安排人机对手。也可以取消后创建好友房间，邀请好友对战。
+            </div>
+          )}
           <button className="btn btn-ghost" style={{ marginTop: 20 }} onClick={cancelQueue}>取消匹配</button>
         </div>
       )}
 
       {phase === 'matched' && opponent && (
         <div className="card" style={{ padding: 24, animation: 'pop 0.4s ease' }}>
-          <div style={{ textAlign: 'center', fontSize: 14, color: 'var(--text-dim)', fontWeight: 700, marginBottom: 16 }}>
-            匹配成功!
+          <div style={{ textAlign: 'center', fontSize: 14, color: 'var(--text-dim)', fontWeight: 700, marginBottom: 4 }}>
+            匹配成功! 真人对手已就位
+          </div>
+          <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--text-mute)', marginBottom: 16 }}>
+            双方都点击准备后同时进入对局
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around' }}>
             <FighterSide name={user?.username ?? '你'} rating={rating} charId={selectedId} />
             <div style={{ fontSize: 24, fontWeight: 900, color: 'var(--accent-2)' }}>VS</div>
             <FighterSide name={opponent.name} rating={opponent.rating} charId={opponent.characterId} mirror />
           </div>
-          <button className="btn btn-primary" style={{ width: '100%', height: 50, marginTop: 24, fontSize: 16 }} onClick={startBattle}>
-            开战!
+          <button className="btn btn-primary" style={{ width: '100%', height: 50, marginTop: 24, fontSize: 16 }} disabled={readyState === 'ready'} onClick={() => void readyForBattle()}>
+            {readyState === 'ready' ? '已准备，等待对手…' : '准备开战!'}
+          </button>
+          {matchNotice && <div role="status" style={{ marginTop: 10, fontSize: 12, color: 'var(--text-dim)', textAlign: 'center' }}>{matchNotice}</div>}
+          <button className="btn btn-ghost" style={{ width: '100%', marginTop: 10 }} onClick={leaveMatchedRoom}>
+            返回大厅
           </button>
         </div>
       )}
 
-      {phase === 'battle' && opponent && (
-        <PvpArena matchId="local-practice" onReport={(reason) => { void fetch('/api/pvp/reports', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ matchId: 'local-practice', reason, details: '来自对局内举报入口' }) }) }} />
+      {phase === 'battle' && opponent && matchId && user && (
+        <PvpArena
+          matchId={matchId}
+          myUserId={user.id}
+          myRole={myRole}
+          opponentName={opponent.name}
+          onFinished={(result) => { void finishBattle(result) }}
+          onReport={(reason) => { void fetch('/api/pvp/reports', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ matchId, reason, details: '来自对局内举报入口' }) }) }}
+        />
       )}
       {phase === 'result' && matchResult && (
         <div className="card" style={{ padding: 32, textAlign: 'center', animation: 'pop 0.4s ease' }}>
@@ -346,10 +511,12 @@ export default function PVP() {
             </div>
           )}
           {matchResult.win && (
-            <div style={{ fontSize: 13, color: 'var(--gold)', marginTop: 6 }}>🎖️ +30 荣誉 · 🪙 +100</div>
+            <div style={{ fontSize: 13, color: 'var(--gold)', marginTop: 6 }}>
+              🎖️ +30 荣誉 · 🪙 +100
+            </div>
           )}
           <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
-            <button className="btn btn-ghost" style={{ flex: 1 }} onClick={() => { setPhase('lobby'); setMatchResult(null); setOpponent(null); }}>
+            <button className="btn btn-ghost" style={{ flex: 1 }} onClick={() => { setPhase('lobby'); setMatchResult(null); setOpponent(null); setMatchId(null); setReadyState('idle'); }}>
               返回
             </button>
             <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => { setPhase('lobby'); setMatchResult(null); startQueue(); }}>
@@ -357,7 +524,7 @@ export default function PVP() {
             </button>
           </div>
           <button className="btn btn-ghost" style={{ width: '100%', marginTop: 10 }} onClick={() => { void navigator.clipboard?.writeText(`FightCCF PvP 再战邀请：${opponent?.name ?? '当前对手'}`); setInviteCopied(true); }}>
-            {inviteCopied ? '邀请信息已复��' : '邀请对手再战'}
+            {inviteCopied ? '邀请信息已复制' : '邀请对手再战'}
           </button>
         </div>
       )}
@@ -432,17 +599,6 @@ function TeamPanel() {
   </div>
 }
 
-function BattleBar({ label, value, color }: { label: string; value: number; color: string }) {
-  return <div style={{ margin: '10px 0' }}><div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 800 }}><span>{label}</span><span>{value}%</span></div><div style={{ height: 8, borderRadius: 99, background: 'var(--bg-3)', overflow: 'hidden', marginTop: 5 }}><div style={{ width: `${value}%`, height: '100%', background: color, transition: 'width .2s ease' }} /></div></div>;
-}
-
-function computePower(charId: string): number {
-  const c = getCharacter(charId);
-  if (!c) return 1000;
-  const s = c.baseStats;
-  return s.hp * 0.5 + s.attack * 3 + s.defense * 2 + s.speed + s.critRate * 500;
-}
-
 function ModeButton({ active, onClick, title, desc, icon }: { active: boolean; onClick: () => void; title: string; desc: string; icon: string }) {
   return (
     <button
@@ -457,8 +613,8 @@ function ModeButton({ active, onClick, title, desc, icon }: { active: boolean; o
   );
 }
 
-function FighterSide({ name, rating, charId, mirror }: { name: string; rating: number; charId: string; mirror?: boolean }) {
-  const c = getCharacter(charId);
+function FighterSide({ name, rating, charId, mirror }: { name: string; rating: number; charId: string | null; mirror?: boolean }) {
+  const c = charId ? getCharacter(charId) : undefined;
   return (
     <div style={{ textAlign: 'center', transform: mirror ? 'scaleX(-1)' : undefined }}>
       <div style={{ transform: mirror ? 'scaleX(-1)' : undefined }}>

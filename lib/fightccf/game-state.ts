@@ -16,6 +16,19 @@ import { getPool } from '@/data/gacha'
 import { getLevel, LEVELS } from '@/data/levels'
 import { ACHIEVEMENTS, computeAchievementProgress, type AchievementProgressInput } from '@/data/achievements'
 import { SHOP_PRODUCTS } from '@/data/shop'
+import {
+  DAILY_MISSIONS,
+  checkInStatus,
+  createDailyCheckInState,
+  createDailyMissionState,
+  emptyDailyCounters,
+  gameDayKey,
+  missionCount,
+  normalizeDailyCheckIn,
+  normalizeDailyMissionState,
+  type DailyCheckInState,
+  type DailyMissionState,
+} from './daily'
 
 export const STARTER_CHARACTER_IDS = ['bubble_sort', 'binary_search', 'quick_sort'] as const
 
@@ -39,6 +52,8 @@ export interface GameState {
   achievements: { claimed: Record<string, boolean> }
   shop: { purchased: Record<string, number> }
   inventory: Record<string, number>
+  dailyCheckIn: DailyCheckInState
+  daily: DailyMissionState
 }
 
 export interface GameSnapshotUser {
@@ -145,6 +160,8 @@ export function createInitialState(seed: GameStateSeed = {}): GameState {
     achievements: { claimed: {} },
     shop: { purchased: {} },
     inventory: {},
+    dailyCheckIn: createDailyCheckInState(),
+    daily: createDailyMissionState(),
   }
 }
 
@@ -174,6 +191,8 @@ export function normalizeState(raw: unknown): GameState {
     achievements: { claimed: value.achievements?.claimed && typeof value.achievements.claimed === 'object' ? value.achievements.claimed : {} },
     shop: { purchased: value.shop?.purchased && typeof value.shop.purchased === 'object' ? value.shop.purchased : {} },
     inventory: value.inventory && typeof value.inventory === 'object' ? value.inventory : {},
+    dailyCheckIn: normalizeDailyCheckIn(value.dailyCheckIn),
+    daily: normalizeDailyMissionState(value.daily),
   }
 }
 
@@ -282,7 +301,7 @@ export function settleBattle(state: GameState, input: BattleResultInput): Battle
     score = RATING_SCORE[rating]
     isNewRecord = !prev || timeUsed < prev.bestTime
     const firstClear = !prev?.completed
-    if (firstClear) diamond = level.rewards.firstClearBonus?.diamond ?? 0
+    diamond = firstClear ? level.rewards.firstClearBonus?.diamond ?? 0 : 0
 
     const stars = RATING_STARS[rating]
     state.levels[level.id] = {
@@ -304,6 +323,10 @@ export function settleBattle(state: GameState, input: BattleResultInput): Battle
     highestCombo: Math.max(state.stats.highestCombo, maxCombo),
     totalDamage: state.stats.totalDamage + totalDamage,
   }
+  const daily = rollDailyState(state, gameDayKey())
+  daily.counters.battles += 1
+  if (victory) daily.counters.wins += 1
+  daily.counters.bestCombo = Math.max(daily.counters.bestCombo, maxCombo)
   grantReward(state, { gold, exp, diamond })
   syncDerivedStats(state)
 
@@ -392,6 +415,7 @@ export function rollGacha(state: GameState, poolId: string, count: number): Gach
   }
 
   state[currency] -= cost
+  rollDailyState(state, gameDayKey()).counters.gachaPulls += count
   state.gacha.pity = { ...state.gacha.pity, [poolId]: pity }
   state.gacha.history = [...records, ...state.gacha.history].slice(0, GACHA_HISTORY_LIMIT)
   records.forEach((record) => grantCharacter(state, record.characterId))
@@ -433,6 +457,9 @@ export function buyShopProduct(state: GameState, productId: string): PurchaseRes
       break
     case 'diamond_pack_s':
       grantReward(state, { diamond: 300 })
+      break
+    case 'diamond_exchange':
+      grantReward(state, { diamond: 80 })
       break
     case 'exp_potion':
       grantReward(state, { exp: 500 })
@@ -477,10 +504,60 @@ export interface PvpReward {
   honorPoints: number
 }
 
-export function settlePvpReward(state: GameState, victory: boolean): PvpReward {
-  const reward: PvpReward = victory ? { gold: 100, exp: 80, honorPoints: 30 } : { gold: 0, exp: 20, honorPoints: 0 }
+export function settlePvpReward(state: GameState, victory: boolean, now: Date = new Date()): PvpReward {
+  const reward: PvpReward = victory
+    ? { gold: 100, exp: 80, honorPoints: 30 }
+    : { gold: 0, exp: 20, honorPoints: 0 }
+  const daily = rollDailyState(state, gameDayKey(now))
+  if (victory) daily.counters.pvpWins += 1
   grantReward(state, reward)
   return reward
+}
+
+function rollDailyState(state: GameState, today: string): DailyMissionState {
+  if (state.daily.date !== today) {
+    state.daily = { date: today, counters: emptyDailyCounters(), claimed: {} }
+  }
+  return state.daily
+}
+
+export interface CheckInClaimResult {
+  day: number
+  streak: number
+  reward: Reward
+}
+
+export function claimDailyCheckIn(state: GameState, now: Date = new Date()): CheckInClaimResult {
+  const today = gameDayKey(now)
+  const status = checkInStatus(state.dailyCheckIn, today)
+  if (status.checkedToday) throw new GameError('ALREADY_CHECKED_IN', '今日已签到，明天再来')
+  state.dailyCheckIn = { lastClaimDate: today, streak: status.nextStreak }
+  grantReward(state, status.reward)
+  return { day: status.cycleDay, streak: status.nextStreak, reward: status.reward }
+}
+
+export interface DailyMissionClaimResult {
+  missionId: string
+  name: string
+  reward: Reward
+}
+
+export function claimDailyMission(
+  state: GameState,
+  missionId: string,
+  now: Date = new Date()
+): DailyMissionClaimResult {
+  const mission = DAILY_MISSIONS.find((item) => item.id === missionId)
+  if (!mission) throw new GameError('MISSION_NOT_FOUND', '每日任务不存在')
+  const today = gameDayKey(now)
+  const daily = rollDailyState(state, today)
+  if (daily.claimed[missionId]) throw new GameError('ALREADY_CLAIMED', '今日已领取该任务奖励')
+  if (missionCount(daily, mission, today) < mission.target) {
+    throw new GameError('MISSION_INCOMPLETE', '任务尚未完成')
+  }
+  daily.claimed[missionId] = true
+  grantReward(state, mission.reward)
+  return { missionId: mission.id, name: mission.name, reward: mission.reward }
 }
 
 export function syncDerivedStats(state: GameState): void {

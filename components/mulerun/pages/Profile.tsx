@@ -72,6 +72,7 @@ export default function Profile() {
 
       {/* 入口 */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <button className="btn btn-ghost" onClick={() => navigate('/daily')}>💎 每日福利（签到与任务）</button>
         <button className="btn btn-ghost" onClick={() => navigate('/achievements')}>🎯 成就系统</button>
         <button className="btn btn-ghost" onClick={() => navigate('/leaderboard')}>📊 排行榜</button>
         <button className="btn btn-ghost" onClick={() => navigate('/collection')}>📖 角色图鉴</button>

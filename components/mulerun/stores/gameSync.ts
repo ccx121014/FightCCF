@@ -6,6 +6,8 @@ import { useLevelStore } from './levelStore';
 import { useGachaStore } from './gachaStore';
 import { useAchievementStore } from './achievementStore';
 import { useShopStore } from './shopStore';
+import { useDailyStore } from './dailyStore';
+import { createDailyCheckInState, createDailyMissionState } from '@/lib/fightccf/daily';
 
 export function snapshotToUser(snapshot: GameSnapshot): User {
   const { state, user, pvp } = snapshot;
@@ -38,6 +40,7 @@ export function hydrateGameStores(snapshot: GameSnapshot): void {
   useGachaStore.setState({ pity: state.gacha.pity, history: state.gacha.history });
   useAchievementStore.setState({ claimed: state.achievements.claimed });
   useShopStore.setState({ purchased: state.shop.purchased });
+  useDailyStore.setState({ checkIn: state.dailyCheckIn, missions: state.daily });
 }
 
 export function resetGameStores(): void {
@@ -46,4 +49,5 @@ export function resetGameStores(): void {
   useGachaStore.setState({ pity: {}, history: [] });
   useAchievementStore.setState({ claimed: {} });
   useShopStore.setState({ purchased: {} });
+  useDailyStore.setState({ checkIn: createDailyCheckInState(), missions: createDailyMissionState() });
 }
