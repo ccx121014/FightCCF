@@ -1,4 +1,5 @@
 import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import type { GameState } from '@/lib/fightccf/game-state'
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(), name: text('name').notNull(), email: text('email').notNull().unique(), emailVerified: boolean('emailVerified').notNull().default(false), image: text('image'), createdAt: timestamp('createdAt').notNull().defaultNow(), updatedAt: timestamp('updatedAt').notNull().defaultNow(),
@@ -18,6 +19,12 @@ export const gameProfiles = pgTable('game_profiles', {
 export const gameCharacters = pgTable('game_characters', {
   id: text('id').primaryKey(), userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }), name: text('name').notNull(), role: text('role').notNull(), rarity: text('rarity').notNull(), level: integer('level').notNull().default(1), power: integer('power').notNull().default(100), owned: boolean('owned').notNull().default(true), createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (table) => ({ userIdIdx: index('game_characters_user_id_idx').on(table.userId) }))
+export const gameStates = pgTable('game_states', {
+  userId: text('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
+  state: jsonb('state').$type<GameState>().notNull(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+})
 export const battleRecords = pgTable('battle_records', {
   id: text('id').primaryKey(), userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }), result: text('result').notNull(), reward: integer('reward').notNull(), score: integer('score').notNull().default(0), createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (table) => ({ userCreatedIdx: index('battle_records_user_created_idx').on(table.userId, table.createdAt) }))

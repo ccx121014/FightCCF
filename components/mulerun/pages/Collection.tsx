@@ -3,15 +3,24 @@ import { CHARACTERS } from '@/data/characters';
 import { useCharacterStore } from '@/stores/characterStore';
 import { CharacterCard } from '@/components/CharacterCard';
 import { CharacterDetail } from '@/components/CharacterDetail';
+import { selectCharacter } from '@/services/gameActions';
 import { RARITY_ORDER, RARITIES, type RarityType } from '@shared/constants';
 import type { Character } from '@shared/types';
 
 export default function Collection() {
   const owned = useCharacterStore((s) => s.owned);
   const selectedId = useCharacterStore((s) => s.selectedId);
-  const select = useCharacterStore((s) => s.select);
   const [detail, setDetail] = useState<Character | null>(null);
   const [filter, setFilter] = useState<RarityType | 'all'>('all');
+
+  async function handleSelect(characterId: string) {
+    try {
+      await selectCharacter(characterId);
+      setDetail(null);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : '切换出战角色失败，请稍后重试');
+    }
+  }
 
   const ownedIds = new Set(owned.map((c) => c.characterId));
   const shown = filter === 'all' ? CHARACTERS : CHARACTERS.filter((c) => c.rarity === filter);
@@ -61,7 +70,7 @@ export default function Collection() {
           owned={ownedIds.has(detail.id)}
           isSelected={detail.id === selectedId}
           userChar={owned.find((o) => o.characterId === detail.id)}
-          onSelect={() => { select(detail.id); setDetail(null); }}
+          onSelect={() => void handleSelect(detail.id)}
           onClose={() => setDetail(null)}
         />
       )}

@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { GACHA_POOLS } from '@/data/gacha';
 import { getCharacter } from '@/data/characters';
 import { useGachaStore } from '@/stores/gachaStore';
-import { useCharacterStore } from '@/stores/characterStore';
 import { useAuthStore } from '@/stores/authStore';
+import { pullGacha } from '@/services/gameActions';
 import { RARITIES, GACHA_CONFIG } from '@shared/constants';
 import { StickAvatar } from '@/components/StickAvatar';
 import type { GachaRecord } from '@shared/types';
@@ -12,36 +12,27 @@ export default function Gacha() {
   const [activePool, setActivePool] = useState(GACHA_POOLS[0].id);
   const [results, setResults] = useState<GachaRecord[] | null>(null);
   const [revealing, setRevealing] = useState(false);
+  const [pulling, setPulling] = useState(false);
 
-  const pull = useGachaStore((s) => s.pull);
   const getPity = useGachaStore((s) => s.getPity);
-  const owned = useCharacterStore((s) => s.owned);
-  const addCharacter = useCharacterStore((s) => s.addCharacter);
   const user = useAuthStore((s) => s.user);
-  const spend = useAuthStore((s) => s.spendCurrency);
 
   const pool = GACHA_POOLS.find((p) => p.id === activePool)!;
   const pity = getPity(activePool);
 
-  function doPull(count: 1 | 10) {
-    const cost = count === 1 ? pool.singleCost : pool.tenCost;
-    const isSkin = pool.type === 'skin';
-    const canPay = isSkin
-      ? spend({ honorPoints: cost })
-      : spend({ diamond: cost });
-    if (!canPay) {
-      alert(isSkin ? '荣誉点数不足' : '钻石不足');
-      return;
+  async function doPull(count: 1 | 10) {
+    if (pulling) return;
+    setPulling(true);
+    try {
+      const { records } = await pullGacha(activePool, count);
+      setRevealing(true);
+      setResults(records);
+      setTimeout(() => setRevealing(false), 600);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : '召唤失败，请稍后重试');
+    } finally {
+      setPulling(false);
     }
-
-    const ownedIds = owned.map((c) => c.characterId);
-    const records = pull(activePool, count, ownedIds);
-    // 入库
-    records.forEach((r) => addCharacter(r.characterId));
-
-    setRevealing(true);
-    setResults(records);
-    setTimeout(() => setRevealing(false), 600);
   }
 
   const currencyLabel = pool.type === 'skin' ? '荣誉' : '钻石';
@@ -126,11 +117,11 @@ export default function Gacha() {
 
       {/* 召唤按钮 */}
       <div style={{ display: 'flex', gap: 12 }}>
-        <button className="btn btn-ghost" style={{ flex: 1, height: 54, flexDirection: 'column', gap: 2 }} onClick={() => doPull(1)}>
+        <button className="btn btn-ghost" style={{ flex: 1, height: 54, flexDirection: 'column', gap: 2 }} disabled={pulling} onClick={() => void doPull(1)}>
           <span style={{ fontSize: 15 }}>单次召唤</span>
           <span style={{ fontSize: 11, color: pool.bannerColor }}>💎 {pool.singleCost} {currencyLabel}</span>
         </button>
-        <button className="btn btn-primary" style={{ flex: 1.2, height: 54, flexDirection: 'column', gap: 2 }} onClick={() => doPull(10)}>
+        <button className="btn btn-primary" style={{ flex: 1.2, height: 54, flexDirection: 'column', gap: 2 }} disabled={pulling} onClick={() => void doPull(10)}>
           <span style={{ fontSize: 15 }}>十连召唤</span>
           <span style={{ fontSize: 11 }}>💎 {pool.tenCost} {currencyLabel}</span>
         </button>
