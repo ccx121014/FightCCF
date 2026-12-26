@@ -24,7 +24,9 @@ export async function GET() {
 export async function POST(request: Request) {
   const userId = await getUserId()
   if (!userId) return NextResponse.json({ error: '请先登录' }, { status: 401 })
-  const body = await request.json().catch(() => ({})) as { intent?: 'create' | 'join'; matchId?: string; inviteCode?: string; recipientId?: string }
+  const body = await request.json().catch(() => ({})) as { intent?: 'create' | 'join'; matchId?: string; inviteCode?: string; recipientId?: string; mode?: unknown; characterId?: unknown }
+  const mode = body.mode === 'casual' ? 'casual' : 'ranked'
+  const characterId = typeof body.characterId === 'string' && body.characterId.trim() ? body.characterId.trim().slice(0, 64) : null
   if (body.intent === 'create') {
     if (body.recipientId) {
       if (body.recipientId === userId) return NextResponse.json({ error: '不能邀请自己' }, { status: 400 })
@@ -35,7 +37,7 @@ export async function POST(request: Request) {
     const inviteCode = code()
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000)
     const { match, invite } = await db.transaction(async (tx) => {
-      const [match] = await tx.insert(pvpMatches).values({ id: matchId, playerOneId: userId, inviteCode }).returning()
+      const [match] = await tx.insert(pvpMatches).values({ id: matchId, playerOneId: userId, inviteCode, mode, playerOneCharacter: characterId }).returning()
       const [invite] = await tx.insert(pvpInvites).values({ id: crypto.randomUUID(), matchId, senderId: userId, recipientId: body.recipientId || null, inviteCode, expiresAt }).returning()
       return { match, invite }
     })
@@ -47,7 +49,7 @@ export async function POST(request: Request) {
     const [invite] = await db.select().from(pvpInvites).where(and(eq(pvpInvites.inviteCode, inviteCode), eq(pvpInvites.status, 'pending'), gt(pvpInvites.expiresAt, new Date()))).limit(1)
     if (!invite || invite.senderId === userId) return NextResponse.json({ error: '邀请码无效或不能加入自己的房间' }, { status: 404 })
     if (invite.recipientId && invite.recipientId !== userId) return NextResponse.json({ error: '这是发给其他玩家的邀请' }, { status: 403 })
-    const [match] = await db.update(pvpMatches).set({ playerTwoId: userId, status: 'ready', updatedAt: new Date() }).where(and(eq(pvpMatches.id, invite.matchId), eq(pvpMatches.status, 'waiting'))).returning()
+    const [match] = await db.update(pvpMatches).set({ playerTwoId: userId, playerTwoCharacter: characterId, status: 'ready', updatedAt: new Date() }).where(and(eq(pvpMatches.id, invite.matchId), eq(pvpMatches.status, 'waiting'))).returning()
     if (!match) return NextResponse.json({ error: '房间已开始或已满员' }, { status: 409 })
     await db.update(pvpInvites).set({ status: 'accepted' }).where(eq(pvpInvites.id, invite.id))
     return NextResponse.json({ match })
