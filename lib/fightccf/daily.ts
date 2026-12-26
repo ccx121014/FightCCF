@@ -75,15 +75,7 @@ export const DAILY_MISSIONS: readonly DailyMissionDef[] = [
     description: '今日单场最高连击达到 8',
     metric: 'bestCombo',
     target: 8,
-    reward: { diamond: 25, gold: 150 },
-  },
-  {
-    id: 'daily_gacha',
-    name: '召唤尝试',
-    description: '今日进行 1 次角色召唤',
-    metric: 'gachaPulls',
-    target: 1,
-    reward: { diamond: 25 },
+    reward: { gold: 150 },
   },
   {
     id: 'daily_pvp',
@@ -94,17 +86,6 @@ export const DAILY_MISSIONS: readonly DailyMissionDef[] = [
     reward: { diamond: 40, honorPoints: 20 },
   },
 ]
-
-/** 闯关通关时按评级发放的额外钻石（每次通关都有） */
-export const BATTLE_RATING_DIAMONDS: Record<'S' | 'A' | 'B' | 'C', number> = {
-  S: 20,
-  A: 10,
-  B: 5,
-  C: 0,
-}
-
-/** 实时对战胜利奖励的钻石 */
-export const PVP_WIN_DIAMOND_REWARD = 15
 
 export function emptyDailyCounters(): DailyCounters {
   return { battles: 0, wins: 0, gachaPulls: 0, pvpWins: 0, bestCombo: 0 }

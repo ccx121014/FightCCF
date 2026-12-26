@@ -45,7 +45,7 @@ export default function Shop() {
       >
         <span aria-hidden="true" style={{ fontSize: 18 }}>💎</span>
         <span style={{ flex: 1, fontSize: 12, color: 'var(--text-dim)' }}>
-          钻石不够用？每日签到与任务、评级通关、PVP 胜利都能免费领钻石
+          钻石不够用？每日签到、每日任务与关卡首通都能免费领钻石
         </span>
         <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--diamond)', flexShrink: 0 }}>去领取 →</span>
       </button>

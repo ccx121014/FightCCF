@@ -17,9 +17,7 @@ import { getLevel, LEVELS } from '@/data/levels'
 import { ACHIEVEMENTS, computeAchievementProgress, type AchievementProgressInput } from '@/data/achievements'
 import { SHOP_PRODUCTS } from '@/data/shop'
 import {
-  BATTLE_RATING_DIAMONDS,
   DAILY_MISSIONS,
-  PVP_WIN_DIAMOND_REWARD,
   checkInStatus,
   createDailyCheckInState,
   createDailyMissionState,
@@ -303,7 +301,7 @@ export function settleBattle(state: GameState, input: BattleResultInput): Battle
     score = RATING_SCORE[rating]
     isNewRecord = !prev || timeUsed < prev.bestTime
     const firstClear = !prev?.completed
-    diamond = (firstClear ? level.rewards.firstClearBonus?.diamond ?? 0 : 0) + BATTLE_RATING_DIAMONDS[rating]
+    diamond = firstClear ? level.rewards.firstClearBonus?.diamond ?? 0 : 0
 
     const stars = RATING_STARS[rating]
     state.levels[level.id] = {
@@ -504,13 +502,12 @@ export interface PvpReward {
   gold: number
   exp: number
   honorPoints: number
-  diamond: number
 }
 
 export function settlePvpReward(state: GameState, victory: boolean, now: Date = new Date()): PvpReward {
   const reward: PvpReward = victory
-    ? { gold: 100, exp: 80, honorPoints: 30, diamond: PVP_WIN_DIAMOND_REWARD }
-    : { gold: 0, exp: 20, honorPoints: 0, diamond: 0 }
+    ? { gold: 100, exp: 80, honorPoints: 30 }
+    : { gold: 0, exp: 20, honorPoints: 0 }
   const daily = rollDailyState(state, gameDayKey(now))
   if (victory) daily.counters.pvpWins += 1
   grantReward(state, reward)

@@ -24,7 +24,6 @@ export async function POST(request: Request) {
       reward: reward.gold,
       xp: reward.exp,
       honorPoints: reward.honorPoints,
-      diamond: reward.diamond,
       snapshot,
     })
   } catch (error) {

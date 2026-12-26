@@ -5,8 +5,6 @@ import { claimDailyCheckIn, claimDailyMission } from '@/services/gameActions';
 import {
   CHECK_IN_REWARDS,
   DAILY_MISSIONS,
-  BATTLE_RATING_DIAMONDS,
-  PVP_WIN_DIAMOND_REWARD,
   checkInStatus,
   gameDayKey,
   missionCount,
@@ -15,10 +13,8 @@ import {
 
 const DIAMOND_SOURCES = [
   { icon: '📅', title: '每日签到', desc: '连续签到 7 天一个循环，单日 30~150 钻石', accent: '#38bdf8' },
-  { icon: '🎯', title: '每日任务', desc: '首胜、连击、召唤、对战，每日最多 140 钻石', accent: '#fbbf24' },
-  { icon: '⭐', title: '评级通关', desc: `每次通关 S +${BATTLE_RATING_DIAMONDS.S} / A +${BATTLE_RATING_DIAMONDS.A} / B +${BATTLE_RATING_DIAMONDS.B} 钻石`, accent: '#f59e0b' },
+  { icon: '🎯', title: '每日任务', desc: '首胜、勤学苦练、对战，每日最多 90 钻石', accent: '#fbbf24' },
   { icon: '🛡️', title: '关卡首通', desc: '普通关 +10，章节首领 +60 钻石（首次通关）', accent: '#a855f7' },
-  { icon: '🏆', title: '实时对战胜利', desc: `每赢 1 场 PVP 额外 +${PVP_WIN_DIAMOND_REWARD} 钻石`, accent: '#f43f5e' },
   { icon: '🎖️', title: '成就奖励', desc: '完成战斗、收集、进度类成就领取钻石', accent: '#4ade80' },
   { icon: '🛒', title: '商店兑换', desc: '荣誉 500 换 300 钻；金币 1200 换 80 钻（限 5 次）', accent: '#38bdf8' },
   { icon: '🏅', title: '赛季奖励', desc: 'PVP 赛季达成条件后领取专属奖励', accent: '#fbbf24' },

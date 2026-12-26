@@ -11,7 +11,6 @@ import { getProfile } from '@/game/skills/attackProfiles';
 import { useCharacterStore } from '@/stores/characterStore';
 import { useLevelStore } from '@/stores/levelStore';
 import { submitBattleResult } from '@/services/gameActions';
-import { BATTLE_RATING_DIAMONDS } from '@/lib/fightccf/daily';
 import type { BattleRating, Level } from '@shared/types';
 
 interface ResultData {
@@ -156,7 +155,7 @@ function BattleSession({ level }: { level: Level }) {
         gold = Math.round(level.rewards.gold * mul);
         exp = Math.round(level.rewards.exp * mul);
         const prevProgress = getProgress(level.id);
-        diamond = (prevProgress?.completed ? 0 : level.rewards.firstClearBonus?.diamond ?? 0) + BATTLE_RATING_DIAMONDS[rating];
+        diamond = prevProgress?.completed ? 0 : level.rewards.firstClearBonus?.diamond ?? 0;
       }
 
       const prev = getProgress(level.id);
