@@ -11,6 +11,7 @@ import { getProfile } from '@/game/skills/attackProfiles';
 import { useCharacterStore } from '@/stores/characterStore';
 import { useLevelStore } from '@/stores/levelStore';
 import { submitBattleResult } from '@/services/gameActions';
+import { BATTLE_RATING_DIAMONDS } from '@/lib/fightccf/daily';
 import type { BattleRating, Level } from '@shared/types';
 
 interface ResultData {
@@ -21,6 +22,7 @@ interface ResultData {
   totalDamage: number;
   gold: number;
   exp: number;
+  diamond: number;
   isNewRecord: boolean;
   hpRatio: number;
   scoreBreakdown: { time: number; hp: number; combo: number; total: number };
@@ -145,13 +147,16 @@ function BattleSession({ level }: { level: Level }) {
         total: victory ? ratingInfo.score : 0,
       };
 
-      // 奖励
+      // 奖励（最终以服务端结算结果为准）
       let gold = 0;
       let exp = 0;
+      let diamond = 0;
       if (victory && rating !== 'C') {
         const mul = rating === 'S' ? 1.5 : rating === 'A' ? 1.2 : 1.0;
         gold = Math.round(level.rewards.gold * mul);
         exp = Math.round(level.rewards.exp * mul);
+        const prevProgress = getProgress(level.id);
+        diamond = (prevProgress?.completed ? 0 : level.rewards.firstClearBonus?.diamond ?? 0) + BATTLE_RATING_DIAMONDS[rating];
       }
 
       const prev = getProgress(level.id);
@@ -159,7 +164,7 @@ function BattleSession({ level }: { level: Level }) {
 
       if (isMountedRef.current) {
         setSyncError(null);
-        setResult({ victory, rating, timeUsed, maxCombo, totalDamage, gold, exp, isNewRecord, hpRatio, scoreBreakdown });
+        setResult({ victory, rating, timeUsed, maxCombo, totalDamage, gold, exp, diamond, isNewRecord, hpRatio, scoreBreakdown });
       }
 
       // 结算交给服务端校验并落库，再用返回的权威状态刷新前端
@@ -173,6 +178,7 @@ function BattleSession({ level }: { level: Level }) {
                   rating: settlement.rating,
                   gold: settlement.gold,
                   exp: settlement.exp,
+                  diamond: settlement.diamond,
                   isNewRecord: settlement.isNewRecord,
                 }
               : current
@@ -403,7 +409,7 @@ function BattleSession({ level }: { level: Level }) {
           timeUsed={result.timeUsed}
           maxCombo={result.maxCombo}
           totalDamage={result.totalDamage}
-          rewards={{ gold: result.gold, exp: result.exp }}
+          rewards={{ gold: result.gold, exp: result.exp, diamond: result.diamond }}
           playerColor={playerChar.avatarColor}
           playerElement={playerChar.element}
           isNewRecord={result.isNewRecord}

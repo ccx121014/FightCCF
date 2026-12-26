@@ -1,7 +1,9 @@
 import { useAuthStore } from '@/stores/authStore';
 import type {
   BattleSettlement,
+  CheckInClaimResult,
   ClaimResult,
+  DailyMissionClaimResult,
   GachaPullResult,
   PurchaseResult,
 } from '@/lib/fightccf/game-state';
@@ -33,6 +35,14 @@ export function buyShopProduct(productId: string): Promise<PurchaseResult> {
 
 export function claimAchievement(achievementId: string): Promise<ClaimResult> {
   return runAction<ClaimResult>({ action: 'claim_achievement', achievementId });
+}
+
+export function claimDailyCheckIn(): Promise<CheckInClaimResult> {
+  return runAction<CheckInClaimResult>({ action: 'daily_check_in' });
+}
+
+export function claimDailyMission(missionId: string): Promise<DailyMissionClaimResult> {
+  return runAction<DailyMissionClaimResult>({ action: 'claim_daily_mission', missionId });
 }
 
 export async function refreshGameState() {

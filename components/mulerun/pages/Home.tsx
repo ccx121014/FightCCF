@@ -2,11 +2,14 @@ import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { useCharacterStore } from '@/stores/characterStore';
 import { useLevelStore } from '@/stores/levelStore';
+import { useDailyStore } from '@/stores/dailyStore';
 import { getCharacter } from '@/data/characters';
 import { getRankByRating } from '@shared/constants';
 import { StickAvatar } from '@/components/StickAvatar';
+import { DAILY_MISSIONS, checkInStatus, gameDayKey, missionCount } from '@/lib/fightccf/daily';
 
 const QUICK_ENTRIES = [
+  { path: '/daily', title: '每日福利', desc: '签到 · 任务领钻石', icon: '💎', color: '#38bdf8' },
   { path: '/levels', title: '闯关冒险', desc: '6 大章节 · 35 关', icon: '⚔️', color: '#f59e0b' },
   { path: '/gacha', title: '角色召唤', desc: '抽取传说算法', icon: '🎴', color: '#a855f7' },
   { path: '/pvp', title: '实时对战', desc: '排位与休闲', icon: '🏆', color: '#f43f5e' },
@@ -28,6 +31,16 @@ export default function Home() {
     user && user.stats.totalBattles > 0
       ? Math.round((user.stats.wins / user.stats.totalBattles) * 100)
       : 0;
+
+  const checkIn = useDailyStore((s) => s.checkIn);
+  const missions = useDailyStore((s) => s.missions);
+  const today = gameDayKey();
+  const checkInInfo = checkInStatus(checkIn, today);
+  const claimableMissions = DAILY_MISSIONS.filter(
+    (mission) =>
+      missionCount(missions, mission, today) >= mission.target &&
+      !(missions.date === today && missions.claimed[mission.id])
+  ).length;
 
   return (
     <div className="page">
@@ -64,6 +77,55 @@ export default function Home() {
           </div>
         </div>
       </div>
+
+      {/* 每日福利 */}
+      <button
+        type="button"
+        onClick={() => navigate('/daily')}
+        className="card anim-in"
+        aria-label="前往每日福利领取签到与任务钻石"
+        style={{
+          width: '100%',
+          padding: 16,
+          marginBottom: 18,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 14,
+          textAlign: 'left',
+          animationDelay: '0.03s',
+          background: 'linear-gradient(120deg, rgba(56,189,248,0.14), transparent 65%), linear-gradient(180deg, var(--bg-2), var(--bg-1))',
+          borderColor: checkInInfo.checkedToday && claimableMissions === 0 ? 'var(--border)' : 'rgba(56,189,248,0.5)',
+        }}
+      >
+        <span
+          aria-hidden="true"
+          style={{
+            width: 46,
+            height: 46,
+            flexShrink: 0,
+            borderRadius: 13,
+            display: 'grid',
+            placeItems: 'center',
+            fontSize: 24,
+            background: 'linear-gradient(135deg, rgba(56,189,248,0.35), rgba(56,189,248,0.08))',
+            border: '1px solid rgba(56,189,248,0.45)',
+          }}
+        >
+          💎
+        </span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: 'block', fontWeight: 800, fontSize: 15 }}>每日福利</span>
+          <span style={{ display: 'block', fontSize: 12, color: 'var(--text-dim)', marginTop: 2 }}>
+            {checkInInfo.checkedToday
+              ? `今日已签到 · 连续 ${checkIn.streak} 天`
+              : `今日签到可领 💎 ${checkInInfo.reward.diamond}`}
+            {claimableMissions > 0 ? ` · ${claimableMissions} 个任务可领奖` : ''}
+          </span>
+        </span>
+        <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--diamond)', flexShrink: 0 }}>
+          {checkInInfo.checkedToday && claimableMissions === 0 ? '查看 →' : '领取 →'}
+        </span>
+      </button>
 
       {/* 出战角色 */}
       <div className="panel anim-in" style={{ padding: 16, marginBottom: 18, animationDelay: '0.05s' }}>

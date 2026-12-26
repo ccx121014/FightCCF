@@ -53,7 +53,7 @@ export default function PVP() {
   const [myRole, setMyRole] = useState<'one' | 'two'>('one');
   const [readyState, setReadyState] = useState<'idle' | 'ready'>('idle');
   const [matchNotice, setMatchNotice] = useState('');
-  const [matchResult, setMatchResult] = useState<{ win: boolean; ratingChange: number } | null>(null);
+  const [matchResult, setMatchResult] = useState<{ win: boolean; ratingChange: number; diamond: number } | null>(null);
   const [rating, setRating] = useState(user?.pvpRating ?? 1200);
   const [leaderboard, setLeaderboard] = useState<Array<{ username: string; rating: number; wins: number }>>([]);
   const [seasonStats, setSeasonStats] = useState({ wins: 0, losses: 0, nextReward: '赛季参与奖励', progress: 0, nextMilestone: '再赢 10 场领取参与奖励' });
@@ -348,17 +348,19 @@ export default function PVP() {
     clearInterval(matchedPollRef.current);
     const win = result.winnerId === user?.id;
     let ratingChange = 0;
+    let diamondReward = 0;
     const score = Math.max(0, Math.min(100, Math.round((win ? 60 : 25) + result.myHp * 0.25)));
     const response = await fetch('/api/game/pvp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ victory: win, mode, score }) }).catch(() => null);
     if (response?.ok) {
-      const data = await response.json() as { ratingChange?: number; snapshot?: GameSnapshot };
+      const data = await response.json() as { ratingChange?: number; diamond?: number; snapshot?: GameSnapshot };
       if (data.snapshot) { useAuthStore.getState().applySnapshot(data.snapshot); }
       if (typeof data.ratingChange === 'number') ratingChange = data.ratingChange;
+      if (typeof data.diamond === 'number') diamondReward = data.diamond;
       if (typeof data.snapshot?.pvp?.rating === 'number') setRating(data.snapshot.pvp.rating);
       else if (mode === 'ranked') setRating((r) => Math.max(0, r + ratingChange));
     }
     setSeasonStats((stats) => ({ ...stats, wins: stats.wins + (win ? 1 : 0), losses: stats.losses + (win ? 0 : 1) }));
-    setMatchResult({ win, ratingChange });
+    setMatchResult({ win, ratingChange, diamond: diamondReward });
     setPhase('result');
   }
 
@@ -511,7 +513,9 @@ export default function PVP() {
             </div>
           )}
           {matchResult.win && (
-            <div style={{ fontSize: 13, color: 'var(--gold)', marginTop: 6 }}>🎖️ +30 荣誉 · 🪙 +100</div>
+            <div style={{ fontSize: 13, color: 'var(--gold)', marginTop: 6 }}>
+              🎖️ +30 荣誉 · 🪙 +100{matchResult.diamond > 0 ? ` · 💎 +${matchResult.diamond}` : ''}
+            </div>
           )}
           <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
             <button className="btn btn-ghost" style={{ flex: 1 }} onClick={() => { setPhase('lobby'); setMatchResult(null); setOpponent(null); setMatchId(null); setReadyState('idle'); }}>

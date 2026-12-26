@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { SHOP_PRODUCTS } from '@/data/shop';
 import { useAuthStore } from '@/stores/authStore';
 import { useShopStore } from '@/stores/shopStore';
@@ -7,6 +8,7 @@ import { RARITIES } from '@shared/constants';
 import type { ShopProduct } from '@shared/types';
 
 export default function Shop() {
+  const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const purchased = useShopStore((s) => s.purchased);
   const [toast, setToast] = useState<string | null>(null);
@@ -34,6 +36,19 @@ export default function Shop() {
     <div className="page">
       <h1 className="page-title">商店</h1>
       <p className="page-sub">使用金币、钻石与荣誉点数兑换资源</p>
+
+      <button
+        type="button"
+        className="panel"
+        onClick={() => navigate('/daily')}
+        style={{ width: '100%', padding: '11px 14px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', borderColor: 'rgba(56,189,248,0.4)' }}
+      >
+        <span aria-hidden="true" style={{ fontSize: 18 }}>💎</span>
+        <span style={{ flex: 1, fontSize: 12, color: 'var(--text-dim)' }}>
+          钻石不够用？每日签到与任务、评级通关、PVP 胜利都能免费领钻石
+        </span>
+        <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--diamond)', flexShrink: 0 }}>去领取 →</span>
+      </button>
 
       <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
         {SHOP_PRODUCTS.map((product) => {

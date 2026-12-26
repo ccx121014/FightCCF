@@ -9,7 +9,7 @@ interface Props {
   timeUsed: number;
   maxCombo: number;
   totalDamage: number;
-  rewards: { gold: number; exp: number };
+  rewards: { gold: number; exp: number; diamond?: number };
   playerColor: string;
   playerElement: ElementType;
   isNewRecord?: boolean;
@@ -87,9 +87,12 @@ function BattleResultComp(props: Props) {
 
         {/* 奖励 */}
         {victory && rating !== 'C' && (
-          <div className="panel" style={{ padding: 12, marginBottom: 18, display: 'flex', justifyContent: 'center', gap: 18 }}>
+          <div className="panel" style={{ padding: 12, marginBottom: 18, display: 'flex', justifyContent: 'center', gap: 18, flexWrap: 'wrap' }}>
             <span style={{ color: '#fbbf24', fontWeight: 800, fontSize: 15 }}>🪙 +{rewards.gold}</span>
             <span style={{ color: '#4ade80', fontWeight: 800, fontSize: 15 }}>✦ +{rewards.exp} EXP</span>
+            {!!rewards.diamond && (
+              <span style={{ color: '#38bdf8', fontWeight: 800, fontSize: 15 }}>💎 +{rewards.diamond}</span>
+            )}
           </div>
         )}
 
